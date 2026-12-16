@@ -55,7 +55,7 @@
 #include "types.h"
 #include "prop.h"
 
-static const char* FW_VERSION = "2.0.0";
+static const char* FW_VERSION = "2.0.1";
 static const char* SETUP_AP   = "HR4NT-Display-Setup";
 static const char* MDNS_NAME  = "hamdisplay";
 
@@ -2197,6 +2197,41 @@ void serviceBrightness() {
 
 WebServer server(80);
 
+// ---------------- screenshot: sends the screen canvas as a .bmp picture ----------------
+static const char* PAGE_FILE[NUM_PAGES] = {"main","space-weather","map","band-predictions","pota","dx-cluster",
+                                           "vhf","sun-moon","weather","satellites"};
+static void put16(uint8_t* b, uint16_t v) { b[0] = v; b[1] = v >> 8; }
+static void put32(uint8_t* b, uint32_t v) { b[0] = v; b[1] = v >> 8; b[2] = v >> 16; b[3] = v >> 24; }
+
+void handleScreenshot() {
+  if (!canvasOk || settingsShown || updState != UPD_IDLE) {
+    server.send(503, "text/plain", "The screen can't be captured right now. Close the settings screen on the display and try again.");
+    return;
+  }
+  const int W = 320, H = 240;
+  const uint8_t* px = (const uint8_t*)lcd.getBuffer();
+  if (!px) { server.send(503, "text/plain", "Screen not ready."); return; }
+  const uint32_t palBytes = 256 * 4, off = 14 + 40 + palBytes, size = off + (uint32_t)W * H;
+  uint8_t hdr[54]; memset(hdr, 0, sizeof(hdr));
+  hdr[0] = 'B'; hdr[1] = 'M'; put32(hdr + 2, size); put32(hdr + 10, off);
+  put32(hdr + 14, 40); put32(hdr + 18, W); put32(hdr + 22, H); put16(hdr + 26, 1); put16(hdr + 28, 8);
+  put32(hdr + 34, (uint32_t)W * H); put32(hdr + 38, 2835); put32(hdr + 42, 2835); put32(hdr + 46, 256);
+  String fn = String("HR4NT-") + (CALLSIGN[0] ? String(CALLSIGN) + "-" : String("")) + PAGE_FILE[page] + ".bmp";
+  server.sendHeader("Content-Disposition", "attachment; filename=\"" + fn + "\"");
+  server.sendHeader("Cache-Control", "no-store");
+  server.setContentLength(size);
+  server.send(200, "image/bmp", "");
+  WiFiClient c = server.client();
+  c.write(hdr, sizeof(hdr));
+  uint8_t pal[palBytes]; memset(pal, 0, palBytes);
+  for (int i = 0; i < NUM_COLORS; i++) {
+    const RGB& v = THEMES[themeIndex].c[i];
+    pal[i * 4] = v.b; pal[i * 4 + 1] = v.g; pal[i * 4 + 2] = v.r;
+  }
+  c.write(pal, palBytes);
+  for (int y = H - 1; y >= 0; y--) c.write(px + y * W, W);   // BMP rows go bottom to top
+}
+
 // Maidenhead grid (4 or 6 characters) to the latitude/longitude of its center
 bool gridToLatLon(const char* g, double& lat, double& lon) {
   size_t n = strlen(g);
@@ -2361,6 +2396,12 @@ void sendSettingsPage(const String& err, const String& call, const String& grid,
   if (server.hasArg("learned")) h += F("<div class='hint'><b>Saved.</b></div>");
   h += F("<form method='post' action='/ldr?which=on'><button type='submit' style='background:#0b3d6e'>Lights are ON now</button></form>"
          "<form method='post' action='/ldr?which=off'><button type='submit' style='background:#1b2533'>Lights are OFF now</button></form></div>");
+  h += F("<div class='card'><label style='margin-top:0'>Screenshot</label>"
+         "<div class='hint'>Saves a picture of whatever page the display is showing right now. "
+         "To get a different page, swipe to it on the display first, then tap the button again.</div>"
+         "<a href='/screenshot.bmp' download style='display:block;box-sizing:border-box;text-align:center;text-decoration:none;"
+         "margin-top:20px;font-size:18px;font-weight:700;padding:14px;border-radius:10px;background:#0b3d6e;color:#fff'>"
+         "Save a screenshot</a></div>");
   lock(); String latest = updLatest, note = updNote; unlock();
   h += F("<div class='card'><label style='margin-top:0'>Firmware</label>");
   h += "<div>Installed: <b>" + String(FW_VERSION) + "</b>" + (latest.length() ? "<br>Newest: <b>" + htmlEsc(latest) + "</b>" : String("")) + "</div>";
@@ -2436,6 +2477,7 @@ void startWebServer() {
     else                             { ldrDark = v;   prefs.putInt("ldrD", v); }
     server.sendHeader("Location", "/?learned=1"); server.send(303, "text/plain", "");
   });
+  server.on("/screenshot.bmp", HTTP_GET, handleScreenshot);
   server.on("/checkupdate", HTTP_POST, []() {
     updCheckRequested = true;
     server.sendHeader("Location", "/?checking=1"); server.send(303, "text/plain", "");
