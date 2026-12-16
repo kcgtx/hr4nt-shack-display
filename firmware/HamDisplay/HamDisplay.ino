@@ -1,5 +1,5 @@
 /*
-  HR4NT Shack Display  v1.6.2
+  HR4NT Shack Display  v1.7.0
   Board: ESP32-2432S028R "Cheap Yellow Display" (CYD), 2.8" 320x240, resistive touch
 
   Pages (tap the screen = next page, swipe left/right = next/previous):
@@ -53,7 +53,7 @@
 #include "logo_jpg.h"
 #include "rootcas.h"
 
-static const char* FW_VERSION = "1.6.2";
+static const char* FW_VERSION = "1.7.0";
 static const char* SETUP_AP   = "HR4NT-Display-Setup";
 static const char* MDNS_NAME  = "hamdisplay";
 
@@ -361,7 +361,7 @@ uint16_t condColor(const String& c) {
 uint16_t kColor(const String& v) {
   if (!v.length()) return C_GREY;
   int k = v.toInt();
-  return k <= 3 ? C_GREEN : (k == 4 ? C_YELLOW : C_RED);
+  return k <= 2 ? C_GREEN : (k == 3 ? C_YELLOW : (k == 4 ? C_ORANGE : C_RED));
 }
 uint16_t aColor(const String& v) {
   if (!v.length()) return C_GREY;
@@ -1120,6 +1120,24 @@ void drawClocks() {
   }
 }
 
+// half-circle gauge: frac 0..1 fills the arc from left to right
+void drawGauge(int x, int y, int w, int h, const char* label, const String& value, float frac, uint16_t color, const char* word) {
+  lcd.fillRoundRect(x, y, w, h, 6, C_PANEL);
+  int cx = x + w / 2, cy = y + h - 5, r1 = 40, r0 = 32;
+  lcd.fillArc(cx, cy, r0, r1, 180, 360, C_LINE);
+  if (value.length()) {
+    if (frac < 0.03f) frac = 0.03f;
+    if (frac > 1) frac = 1;
+    lcd.fillArc(cx, cy, r0, r1, 180, 180 + frac * 180, color);
+  }
+  setFont(&fonts::Font0, C_GREY, C_PANEL, D_TL);
+  lcd.drawString(label, x + 6, y + 4);
+  setFont(&fonts::Font0, color, C_PANEL, D_TR);
+  lcd.drawString(word, x + w - 6, y + 4);
+  setFont(&fonts::Font4, value.length() ? color : C_GREY, C_PANEL, D_MC);
+  lcd.drawString(value.length() ? value : String("--"), cx, cy - 13);
+}
+
 void drawTile(int x, int y, int w, int h, const char* label, const String& value, uint16_t color) {
   lcd.fillRoundRect(x, y, w, h, 6, C_PANEL);
   setFont(&fonts::Font0, C_GREY, C_PANEL, D_TC);
@@ -1138,11 +1156,23 @@ void drawMain() {
   lock();
   Solar s = solar;
   unlock();
-  drawTile(4,   70, 60, 50, "SFI",   s.sfi,  sfiColor(s.sfi));
-  drawTile(67,  70, 60, 50, "SSN",   s.ssn,  C_WHITE);
-  drawTile(130, 70, 60, 50, "A-IDX", s.aIdx, aColor(s.aIdx));
-  drawTile(193, 70, 60, 50, "K-IDX", s.kIdx, kColor(s.kIdx));
-  drawTile(256, 70, 60, 50, "X-RAY", s.xray, xrayColor(s.xray));
+  // two half-circle gauges, then a small box with the other three numbers
+  int sfi = s.sfi.toInt(), k = s.kIdx.toInt();
+  const char* sfiWord = !s.sfi.length() ? "" : (sfi < 90 ? "POOR" : (sfi < 150 ? "FAIR" : "GOOD"));
+  const char* kWord = !s.kIdx.length() ? "" : (k <= 2 ? "QUIET" : (k == 3 ? "UNSETTLED" : (k == 4 ? "ACTIVE" : "STORM")));
+  drawGauge(4, 69, 100, 52, "SFI", s.sfi, (sfi - 60) / 190.0f, sfiColor(s.sfi), sfiWord);
+  drawGauge(108, 69, 100, 52, "K", s.kIdx, k / 9.0f, kColor(s.kIdx), kWord);
+  lcd.fillRoundRect(212, 69, 104, 52, 6, C_PANEL);
+  const char* labels[3] = {"SSN", "A-INDEX", "X-RAY"};
+  const String* vals[3] = {&s.ssn, &s.aIdx, &s.xray};
+  const uint16_t cols[3] = {C_WHITE, aColor(s.aIdx), xrayColor(s.xray)};
+  for (int i = 0; i < 3; i++) {
+    int y = 72 + i * 16;
+    setFont(&fonts::Font0, C_GREY, C_PANEL, D_ML);
+    lcd.drawString(labels[i], 220, y + 7);
+    setFont(&fonts::Font2, cols[i], C_PANEL, D_MR);
+    lcd.drawString(vals[i]->length() ? *vals[i] : String("--"), 308, y + 7);
+  }
 
   static const char* BANDS[4] = {"80m-40m", "30m-20m", "17m-15m", "12m-10m"};
   const int top = 125;
@@ -1736,6 +1766,46 @@ void drawMessage(const String& l1, const String& l2, const String& l3) {
 
 
 // =================================================================
+//                 AUTO-DIM (light sensor on GPIO 34)
+// The owner teaches it two readings on the settings page: lights on and lights off.
+// =================================================================
+
+static const int PIN_LDR = 34;
+float ldrLevel = -1;            // smoothed sensor reading
+bool  autoDim = false;
+int   ldrBright = -1, ldrDark = -1;
+uint8_t dimLevel = 40;          // backlight level in the dark, out of 255
+uint8_t curBright = 255, targetBright = 255;
+
+bool dimReady() { return ldrBright >= 0 && ldrDark >= 0 && abs(ldrDark - ldrBright) >= 20; }
+
+void serviceBrightness() {
+  static uint32_t tRead = 0, tStep = 0;
+  uint32_t now = millis();
+  if (now - tRead >= 250) {
+    tRead = now;
+    int r = analogRead(PIN_LDR);
+    ldrLevel = ldrLevel < 0 ? r : ldrLevel * 0.9f + r * 0.1f;
+    if (autoDim && dimReady()) {
+      float mid = (ldrBright + ldrDark) / 2.0f, band = abs(ldrDark - ldrBright) * 0.15f;
+      bool darkHigher = ldrDark > ldrBright;
+      float v = darkHigher ? ldrLevel : -ldrLevel, m = darkHigher ? mid : -mid;
+      if (v > m + band) targetBright = dimLevel;          // clearly dark
+      else if (v < m - band) targetBright = 255;          // clearly light
+    } else {
+      targetBright = 255;
+    }
+    if (millis() - lastTouchMs < 30000) targetBright = 255;   // a touch wakes it to full for 30 s
+  }
+  if (curBright != targetBright && now - tStep >= 30) {   // fade instead of jumping
+    tStep = now;
+    int d = (int)targetBright - curBright;
+    curBright += d > 0 ? min(d, 8) : max(d, -8);
+    hw.setBrightness(curBright);
+  }
+}
+
+// =================================================================
 //                    STATION SETTINGS + WEB PAGE
 // =================================================================
 
@@ -1783,6 +1853,10 @@ void loadSettings() {
   tzIndex = prefs.getInt("tz", -1);
   metric = prefs.getBool("metric", false);
   autoUpdate = prefs.getBool("autoupd", true);
+  autoDim = prefs.getBool("autodim", false);
+  ldrBright = prefs.getInt("ldrB", -1);
+  ldrDark = prefs.getInt("ldrD", -1);
+  dimLevel = prefs.getUChar("dimlvl", 40);
   { String f = prefs.getString("updfail", ""); if (f.length()) { updNote = "Last update failed: " + f; prefs.remove("updfail"); } }
   double la, lo;
   configured = validCall(c) && gridToLatLon(g.c_str(), la, lo) && tzIndex >= 0 && tzIndex < NUM_TZ;
@@ -1846,9 +1920,28 @@ void sendSettingsPage(const String& err, const String& call, const String& grid,
   h += F("</div><label for='theme'>Display colors</label><select id='theme' name='theme'>");
   for (int i = 0; i < NUM_THEMES; i++)
     h += "<option value='" + String(i) + "'" + (i == themeIndex ? " selected" : "") + ">" + THEMES[i].name + "</option>";
-  h += F("</select><div class='hint'>Night red keeps your eyes adjusted to the dark.</div><label>Updates</label><div class='row'><label><input type='checkbox' name='autoupd' value='1'");
+  h += F("</select><div class='hint'>Night red keeps your eyes adjusted to the dark.</div>"
+         "<label>Screen brightness</label><div class='row'><label><input type='checkbox' name='autodim' value='1'");
+  if (autoDim) h += F(" checked");
+  h += F("> Dim the screen when the room is dark</label></div><label for='dimlvl'>How dim at night</label><select id='dimlvl' name='dimlvl'>");
+  const uint8_t LV[3] = {80, 40, 12};
+  const char* LN[3] = {"A little dim", "Dim", "Very dim"};
+  for (int i = 0; i < 3; i++)
+    h += "<option value='" + String(LV[i]) + "'" + (dimLevel == LV[i] ? " selected" : "") + ">" + LN[i] + "</option>";
+  h += F("</select><div class='hint'>After you save, use the two buttons in the Light sensor box below to teach the display your room.</div><label>Updates</label><div class='row'><label><input type='checkbox' name='autoupd' value='1'");
   if (autoUpdate) h += F(" checked");
   h += F("> Install new versions automatically</label></div><button type='submit'>Save and restart</button></form>");
+  h += F("<div class='card'><label style='margin-top:0'>Light sensor</label>");
+  h += "<div>Reading right now: <b>" + String((int)ldrLevel) + "</b>";
+  if (dimReady()) h += "<br>Learned: lights on " + String(ldrBright) + ", lights off " + String(ldrDark);
+  h += F("</div>");
+  if (ldrBright >= 0 && ldrDark >= 0 && !dimReady())
+    h += F("<div class='err' style='margin-top:10px'>The two readings are too close together. Try again with the room as dark as it gets at night.</div>");
+  else if (!dimReady())
+    h += F("<div class='hint'>Not set up yet. With your shack lights on, tap the first button. Then turn the lights off, wait 5 seconds, and tap the second one.</div>");
+  if (server.hasArg("learned")) h += F("<div class='hint'><b>Saved.</b></div>");
+  h += F("<form method='post' action='/ldr?which=on'><button type='submit' style='background:#0b3d6e'>Lights are ON now</button></form>"
+         "<form method='post' action='/ldr?which=off'><button type='submit' style='background:#1b2533'>Lights are OFF now</button></form></div>");
   lock(); String latest = updLatest, note = updNote; unlock();
   h += F("<div class='card'><label style='margin-top:0'>Firmware</label>");
   h += "<div>Installed: <b>" + String(FW_VERSION) + "</b>" + (latest.length() ? "<br>Newest: <b>" + htmlEsc(latest) + "</b>" : String("")) + "</div>";
@@ -1890,6 +1983,8 @@ void handleSave() {
   prefs.putBool("metric", met);
   prefs.putBool("autoupd", server.hasArg("autoupd"));
   if (server.hasArg("theme")) prefs.putUChar("theme", server.arg("theme").toInt() % NUM_THEMES);
+  prefs.putBool("autodim", server.hasArg("autodim"));
+  if (server.hasArg("dimlvl")) prefs.putUChar("dimlvl", constrain(server.arg("dimlvl").toInt(), 8, 200));
   String h = FPSTR(PAGE_HEAD);
   h += "<div class='card ok'><b>Saved.</b> The display is restarting with your settings for " + htmlEsc(call) +
        ". You can close this page.</div></main></body></html>";
@@ -1903,6 +1998,12 @@ void startWebServer() {
   if (MDNS.begin(MDNS_NAME)) MDNS.addService("http", "tcp", 80);
   server.on("/", HTTP_GET, handleRoot);
   server.on("/save", HTTP_POST, handleSave);
+  server.on("/ldr", HTTP_POST, []() {
+    int v = (int)ldrLevel;
+    if (server.arg("which") == "on") { ldrBright = v; prefs.putInt("ldrB", v); }
+    else                             { ldrDark = v;   prefs.putInt("ldrD", v); }
+    server.sendHeader("Location", "/?learned=1"); server.send(303, "text/plain", "");
+  });
   server.on("/checkupdate", HTTP_POST, []() {
     updCheckRequested = true;
     server.sendHeader("Location", "/?checking=1"); server.send(303, "text/plain", "");
@@ -2117,6 +2218,7 @@ void setup() {
   hw.init();
   applyScreenMode();
   hw.setBrightness(255);
+  analogSetPinAttenuation(PIN_LDR, ADC_0db);   // most sensitive range; the sensor's swing is small
   // the canvas is allocated first, while memory is still in one piece
   lcd.setColorDepth(8);
   canvasOk = lcd.createSprite(320, 240) != nullptr && lcd.createPalette();
@@ -2170,6 +2272,7 @@ void setup() {
 
 void loop() {
   server.handleClient();
+  serviceBrightness();
   confirmFirmwareIfStable();
   static bool wasUpdating = false;
   if (updState != UPD_IDLE) { wasUpdating = true; loopParked = true; drawUpdateScreen(); delay(50); return; }
