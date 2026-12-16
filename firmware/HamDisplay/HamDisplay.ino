@@ -1,5 +1,5 @@
 /*
-  HR4NT Shack Display  v1.9.0
+  HR4NT Shack Display  v1.9.1
   Board: ESP32-2432S028R "Cheap Yellow Display" (CYD), 2.8" 320x240, resistive touch
 
   Pages (tap the screen = next page, swipe left/right = next/previous):
@@ -54,7 +54,7 @@
 #include "rootcas.h"
 #include "types.h"
 
-static const char* FW_VERSION = "1.9.0";
+static const char* FW_VERSION = "1.9.1";
 static const char* SETUP_AP   = "HR4NT-Display-Setup";
 static const char* MDNS_NAME  = "hamdisplay";
 
@@ -2002,7 +2002,9 @@ void loadAlertSettings() {
 }
 
 void initSpeaker() {
-  spkReady = ledcAttachChannel(PIN_SPK, 1000, 8, 0);   // channel 0: away from the backlight's channel 7
+  // The display library attaches the backlight to the first free PWM channel (0, timer 0).
+  // Channel 4 runs on timer 2, so changing the chime's pitch never touches the backlight.
+  spkReady = ledcAttachChannel(PIN_SPK, 1000, 8, 4);
   if (spkReady) ledcWrite(PIN_SPK, 0);
 }
 
