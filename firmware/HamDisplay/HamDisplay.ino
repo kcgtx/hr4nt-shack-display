@@ -1,5 +1,5 @@
 /*
-  HR4NT Shack Display  v1.8.0
+  HR4NT Shack Display  v1.9.0
   Board: ESP32-2432S028R "Cheap Yellow Display" (CYD), 2.8" 320x240, resistive touch
 
   Pages (tap the screen = next page, swipe left/right = next/previous):
@@ -52,8 +52,9 @@
 #include "landmask.h"
 #include "logo_jpg.h"
 #include "rootcas.h"
+#include "types.h"
 
-static const char* FW_VERSION = "1.8.0";
+static const char* FW_VERSION = "1.9.0";
 static const char* SETUP_AP   = "HR4NT-Display-Setup";
 static const char* MDNS_NAME  = "hamdisplay";
 
@@ -286,7 +287,7 @@ struct Pota { bool valid = false; int n = 0; PotaSpot s[POTA_MAX]; } pota;
 
 struct DxSpot { char time[6]; char dx[13]; char freq[10]; char de[11]; char note[22]; };
 static const int DX_MAX = 9;
-struct Dx { int n = 0; DxSpot s[DX_MAX]; bool connected = false; String host; } dxc;
+struct Dx { int n = 0; DxSpot s[DX_MAX]; bool connected = false; String host; uint32_t total = 0; } dxc;
 
 struct Wx {
   bool valid = false;
@@ -317,6 +318,11 @@ int      page = P_MAIN;
 int      drawnPage = -1;
 uint32_t drawnVersion = 0;
 uint32_t lastTouchMs = 0;
+bool settingsShown = false;          // QR settings screen is on the display
+// alerts (the rest of the alert code is in the ALERTS section)
+bool    bannerOn = false;             // an alert banner is showing
+uint8_t alertMask = 0x1F;           // which kinds are switched on
+String  watchList = "";              // comma-separated callsigns or prefixes
 uint32_t lastPeriodicDraw = 0;
 int      lastSec = -1, lastMin = -1;
 String   bootNote;
@@ -833,6 +839,7 @@ void addDxSpot(const String& raw) {
   for (int i = n; i > 0; i--) dxc.s[i] = dxc.s[i - 1];
   dxc.s[0] = s;
   if (dxc.n < DX_MAX) dxc.n++;
+  dxc.total++;
   unlock();
   bump(P_DX);
 }
@@ -844,7 +851,8 @@ bool dxViewedOnce = false;
 void serviceCluster() {
   if (WiFi.status() != WL_CONNECTED) return;
   if (page == P_DX) { dxLastViewMs = millis(); dxViewedOnce = true; }
-  bool wanted = dxViewedOnce && millis() - dxLastViewMs < 10UL * 60UL * 1000UL;
+  bool wanted = (dxViewedOnce && millis() - dxLastViewMs < 10UL * 60UL * 1000UL) ||
+                (watchList.length() && (alertMask & 1));     // watching for callsigns needs live spots
   if (!wanted) {
     if (dxClient.connected()) dxClient.stop();
     if (dxc.connected) { lock(); dxc.connected = false; unlock(); bump(P_DX); }
@@ -1037,7 +1045,8 @@ void fetchTask(void*) {
     if (due(nPota)) {
       bool ok = fetchPota();
       if (ok) lastPotaOk = millis();
-      nPota = millis() + (ok ? (potaOpen ? jitter(2 * MIN) : jitter(15 * MIN)) : jitter(2 * MIN));
+      bool watching = watchList.length() && (alertMask & 1);
+      nPota = millis() + (ok ? (potaOpen ? jitter(2 * MIN) : (watching ? jitter(5 * MIN) : jitter(15 * MIN))) : jitter(2 * MIN));
     }
     if (timeOk()) {
       if (tPass == 0 || now - tPass > 10 * MIN) { computePasses(); tPass = millis(); }
@@ -1774,6 +1783,7 @@ void fullRedraw() {
   drawnPage = page;
   drawnVersion = pageVersion[page];
   lastPeriodicDraw = millis();
+  if (bannerOn && !settingsShown) drawBanner();
 }
 
 void drawMessage(const String& l1, const String& l2, const String& l3) {
@@ -1790,6 +1800,211 @@ void drawMessage(const String& l1, const String& l2, const String& l3) {
   present();
 }
 
+
+
+// =================================================================
+//                              ALERTS
+// A banner across the top of the screen, the light on the back blinking,
+// and a chime if a speaker is plugged into the SPEAK connector.
+// =================================================================
+
+static const int PIN_SPK = 26;
+static const char* AL_NAMES[5] = {"A watched callsign is spotted", "10 meters opens up", "A geomagnetic storm starts (K5 or higher)",
+                                  "A radio blackout (strong solar flare, R2 or higher)", "A satellite pass starts in 5 minutes"};
+bool    alertSound = true;
+uint8_t alertVol = 2;                // 1 quiet, 2 medium, 3 loud
+int     quietFrom = 22, quietTo = 7; // no sound between these hours (-1 = never quiet)
+int     satMinEl = 20;               // only passes at least this high
+
+String   bannerText;
+uint16_t bannerColor = C_ORANGE;
+uint32_t bannerAt = 0;
+AlertKind bannerKind = AL_TEST;
+
+// chime player: a few notes per alert kind, played without blocking
+struct Note { uint16_t hz, ms; };
+static const Note CH_WATCH[]   = {{880,120},{0,40},{1320,220}};
+static const Note CH_TEN[]     = {{660,110},{880,110},{1100,240}};
+static const Note CH_STORM[]   = {{520,200},{780,200},{520,200},{780,300}};
+static const Note CH_BLACK[]   = {{1200,150},{0,60},{600,350}};
+static const Note CH_SAT[]     = {{1000,80},{0,60},{1000,80},{0,60},{1000,80}};
+const Note* chNotes = nullptr; int chLen = 0, chIdx = 0; uint32_t chAt = 0;
+bool spkReady = false;
+
+void toneOut(uint16_t hz) {
+  if (!spkReady) return;
+  if (!hz) { ledcWrite(PIN_SPK, 0); return; }
+  ledcWriteTone(PIN_SPK, hz);
+  static const uint8_t DUTY[4] = {0, 6, 30, 128};   // a narrower pulse plays quieter
+  ledcWrite(PIN_SPK, DUTY[alertVol & 3]);
+}
+
+bool quietNow() {
+  if (quietFrom < 0 || quietFrom == quietTo || !timeOk()) return false;
+  time_t now = time(nullptr); struct tm t; localtime_r(&now, &t);
+  int h = t.tm_hour;
+  return quietFrom < quietTo ? (h >= quietFrom && h < quietTo) : (h >= quietFrom || h < quietTo);
+}
+
+void playChime(AlertKind k) {
+  if (!alertSound || (k != AL_TEST && quietNow())) return;
+  switch (k) {
+    case AL_WATCH:    chNotes = CH_WATCH; chLen = 3; break;
+    case AL_TEN:      chNotes = CH_TEN;   chLen = 3; break;
+    case AL_STORM:    chNotes = CH_STORM; chLen = 4; break;
+    case AL_BLACKOUT: chNotes = CH_BLACK; chLen = 3; break;
+    default:          chNotes = CH_SAT;   chLen = 5; break;
+  }
+  chIdx = 0; chAt = millis();
+  toneOut(chNotes[0].hz);
+}
+
+void drawBanner() {
+  lcd.fillRect(0, 0, 320, 30, bannerColor);
+  setFont(&fonts::Font2, C_BG, bannerColor, D_ML);
+  lcd.drawString(bannerText, 8, 15);
+  setFont(&fonts::Font0, C_BG, bannerColor, D_MR);
+  lcd.drawString("tap to close", 314, 24);
+  markDirty(0, 0, 320, 30);
+}
+
+void raiseAlert(AlertKind k, const String& text) {
+  if (k != AL_TEST && !(alertMask & (1 << k))) return;
+  bannerText = text.length() > 40 ? text.substring(0, 40) : text;
+  bannerKind = k;
+  bannerColor = (k == AL_STORM || k == AL_BLACKOUT) ? C_RED : (k == AL_WATCH ? C_YELLOW : (k == AL_SAT ? C_CYAN : C_GREEN));
+  bannerOn = true;
+  bannerAt = millis();
+  lastTouchMs = millis();              // wakes a dimmed screen for 30 seconds
+  if (!settingsShown) drawBanner();
+  playChime(k);
+}
+
+void closeBanner() {
+  if (!bannerOn) return;
+  bannerOn = false;
+  ledsOff();
+  if (!settingsShown) fullRedraw();
+}
+
+// does this callsign match the watch list? entries match the start of a call ("VP8" matches VP8PJ)
+bool watched(const char* call) {
+  if (!watchList.length() || !call[0]) return false;
+  int start = 0;
+  while (start < (int)watchList.length()) {
+    int end = watchList.indexOf(',', start);
+    if (end < 0) end = watchList.length();
+    String w = watchList.substring(start, end); w.trim();
+    if (w.length() >= 2 && strncmp(call, w.c_str(), w.length()) == 0) return true;
+    start = end + 1;
+  }
+  return false;
+}
+
+// don't repeat an alert for the same station within 30 minutes
+bool recentlyAlerted(const char* call) {
+  static char calls[8][14]; static uint32_t at[8]; static int next = 0;
+  for (int i = 0; i < 8; i++)
+    if (calls[i][0] && strcmp(calls[i], call) == 0 && millis() - at[i] < 30UL * 60UL * 1000UL) return true;
+  strlcpy(calls[next], call, sizeof(calls[next])); at[next] = millis(); next = (next + 1) % 8;
+  return false;
+}
+
+void checkAlerts() {
+  static uint32_t lastDxTotal = 0, lastPotaVer = 0;
+  static String lastTen = "", lastK = "", lastR = "";
+  static time_t satAlerted[NUM_SATS] = {0};
+  static bool primed = false;
+
+  // DX cluster spots
+  lock(); Dx d = dxc; unlock();
+  if (!primed) lastDxTotal = d.total;
+  uint32_t fresh = d.total - lastDxTotal;
+  lastDxTotal = d.total;
+  for (int i = 0; i < (int)fresh && i < d.n; i++) {
+    if (watched(d.s[i].dx) && !recentlyAlerted(d.s[i].dx))
+      raiseAlert(AL_WATCH, String("DX: ") + d.s[i].dx + " on " + d.s[i].freq);
+  }
+  // POTA activators
+  if (pageVersion[P_POTA] != lastPotaVer) {
+    lastPotaVer = pageVersion[P_POTA];
+    if (primed && watchList.length()) {
+      lock();
+      static Pota pc; pc = pota;
+      unlock();
+      for (int i = 0; i < pc.n; i++)
+        if (watched(pc.s[i].act) && !recentlyAlerted(pc.s[i].act))
+          raiseAlert(AL_WATCH, String("POTA: ") + pc.s[i].act + " " + pc.s[i].ref + " " + pc.s[i].freq);
+    }
+  }
+  // band, storm, and flare changes (an alert only when the condition starts)
+  lock();
+  bool day = astroData.valid ? astroData.sunEl > 0 : true;
+  String ten = day ? solar.day[3] : solar.night[3];
+  String k = solar.kIdx, r = scales.valid ? scales.r : String("");
+  unlock();
+  if (primed && ten.length() && lastTen.length() && lastTen.equalsIgnoreCase("Poor") && !ten.equalsIgnoreCase("Poor"))
+    raiseAlert(AL_TEN, "10 meters is opening: " + ten);
+  if (ten.length()) lastTen = ten;
+  if (primed && k.length() && lastK.length() && k.toInt() >= 5 && lastK.toInt() < 5)
+    raiseAlert(AL_STORM, "Geomagnetic storm: K index " + k);
+  if (k.length()) lastK = k;
+  if (primed && r.length() && lastR.length() && r.toInt() >= 2 && lastR.toInt() < 2)
+    raiseAlert(AL_BLACKOUT, "Radio blackout R" + r + " - strong solar flare");
+  if (r.length()) lastR = r;
+  // satellite passes starting within 5 minutes
+  if (timeOk()) {
+    lock(); SatPass ps[NUM_SATS]; memcpy(ps, sats.pass, sizeof(ps)); unlock();
+    time_t now = time(nullptr);
+    for (int i = 0; i < NUM_SATS; i++) {
+      if (!ps[i].has || ps[i].maxEl < satMinEl || satAlerted[i] == ps[i].aos) continue;
+      long dt = (long)(ps[i].aos - now);
+      if (dt > 0 && dt <= 300) {
+        satAlerted[i] = ps[i].aos;
+        raiseAlert(AL_SAT, String(SAT_NAMES[i]) + " pass in " + String((dt + 30) / 60) + " min, up to " + String((int)ps[i].maxEl) + " deg");
+      }
+    }
+  }
+  primed = true;
+}
+
+void serviceAlerts() {
+  static uint32_t tCheck = 0, tBlink = 0;
+  uint32_t now = millis();
+  if (now - tCheck > 2000) { tCheck = now; checkAlerts(); }
+  // chime
+  if (chNotes && now - chAt >= chNotes[chIdx].ms) {
+    chAt = now;
+    if (++chIdx >= chLen) { chNotes = nullptr; toneOut(0); }
+    else toneOut(chNotes[chIdx].hz);
+  }
+  // banner and light
+  if (bannerOn) {
+    if (now - bannerAt > 20000) { closeBanner(); return; }
+    if (now - tBlink > 400 && now - bannerAt < 10000) {
+      tBlink = now;
+      static bool on = false; on = !on;
+      bool red = bannerColor == C_RED, green = bannerColor == C_GREEN || bannerColor == C_CYAN;
+      digitalWrite(PIN_LED_R, (on && !green) ? LOW : HIGH);
+      digitalWrite(PIN_LED_G, (on && !red) ? LOW : HIGH);
+    } else if (now - bannerAt >= 10000) ledsOff();
+  }
+}
+
+void loadAlertSettings() {
+  alertMask = prefs.getUChar("al_mask", 0x1F);
+  watchList = prefs.getString("al_watch", "");
+  alertSound = prefs.getBool("al_sound", true);
+  alertVol = prefs.getUChar("al_vol", 2);
+  quietFrom = prefs.getInt("al_qf", 22);
+  quietTo = prefs.getInt("al_qt", 7);
+  satMinEl = prefs.getUChar("al_sat", 20);
+}
+
+void initSpeaker() {
+  spkReady = ledcAttachChannel(PIN_SPK, 1000, 8, 0);   // channel 0: away from the backlight's channel 7
+  if (spkReady) ledcWrite(PIN_SPK, 0);
+}
 
 // =================================================================
 //                 AUTO-DIM (light sensor on GPIO 34)
@@ -1836,7 +2051,6 @@ void serviceBrightness() {
 // =================================================================
 
 WebServer server(80);
-bool settingsShown = false;          // QR settings screen is on the display
 
 // Maidenhead grid (4 or 6 characters) to the latitude/longitude of its center
 bool gridToLatLon(const char* g, double& lat, double& lon) {
@@ -1880,6 +2094,7 @@ void loadSettings() {
   metric = prefs.getBool("metric", false);
   autoUpdate = prefs.getBool("autoupd", true);
   autoDim = prefs.getBool("autodim", false);
+  loadAlertSettings();
   ldrBright = prefs.getInt("ldrB", -1);
   ldrDark = prefs.getInt("ldrD", -1);
   dimLevel = prefs.getUChar("dimlvl", 40);
@@ -1954,9 +2169,29 @@ void sendSettingsPage(const String& err, const String& call, const String& grid,
   const char* LN[3] = {"A little dim", "Dim", "Very dim"};
   for (int i = 0; i < 3; i++)
     h += "<option value='" + String(LV[i]) + "'" + (dimLevel == LV[i] ? " selected" : "") + ">" + LN[i] + "</option>";
-  h += F("</select><div class='hint'>After you save, use the two buttons in the Light sensor box below to teach the display your room.</div><label>Updates</label><div class='row'><label><input type='checkbox' name='autoupd' value='1'");
+  h += F("</select><div class='hint'>After you save, use the two buttons in the Light sensor box below to teach the display your room.</div><label>Alerts</label>");
+  for (int i = 0; i < 5; i++) {
+    h += "<div class='row'><label><input type='checkbox' name='al" + String(i) + "' value='1'" + ((alertMask & (1 << i)) ? " checked" : "") + "> " + AL_NAMES[i] + "</label></div>";
+  }
+  h += F("<label for='watch'>Callsigns to watch for</label><input id='watch' name='watch' maxlength='80' autocapitalize='characters' autocomplete='off' placeholder='VP8, 3Y0J, K1ABC' value='");
+  h += htmlEsc(watchList);
+  h += F("'><div class='hint'>Separate them with commas. A short entry like VP8 matches every call that starts with it. Spots from the DX cluster and POTA both count.</div>"
+         "<div class='row'><label><input type='checkbox' name='alsound' value='1'");
+  if (alertSound) h += F(" checked");
+  h += F("> Play a chime (needs a small speaker plugged into SPEAK on the back)</label></div><label for='alvol'>Chime volume</label><select id='alvol' name='alvol'>");
+  const char* VN[3] = {"Quiet", "Medium", "Loud"};
+  for (int i = 1; i <= 3; i++) h += "<option value='" + String(i) + "'" + (alertVol == i ? " selected" : "") + ">" + VN[i - 1] + "</option>";
+  h += F("</select><label for='qf'>No chimes at night, from</label><div class='row'><select id='qf' name='qf' style='width:auto'>");
+  auto hourName = [](int hr) { return hr < 0 ? String("Never quiet") : String(hr == 0 ? 12 : (hr > 12 ? hr - 12 : hr)) + (hr < 12 ? " AM" : " PM"); };
+  for (int hr = -1; hr < 24; hr++) h += "<option value='" + String(hr) + "'" + (quietFrom == hr ? " selected" : "") + ">" + hourName(hr) + "</option>";
+  h += F("</select> to <select name='qt' style='width:auto'>");
+  for (int hr = 0; hr < 24; hr++) h += "<option value='" + String(hr) + "'" + (quietTo == hr ? " selected" : "") + ">" + hourName(hr) + "</option>";
+  h += F("</select></div><div class='hint'>The banner and light still show during these hours.</div>"
+         "<label>Updates</label><div class='row'><label><input type='checkbox' name='autoupd' value='1'");
   if (autoUpdate) h += F(" checked");
   h += F("> Install new versions automatically</label></div><button type='submit'>Save and restart</button></form>");
+  h += F("<div class='card'><label style='margin-top:0'>Try the alerts</label><div class='hint'>Shows a sample alert on the display and plays its chime, even during quiet hours.</div>"
+         "<form method='post' action='/testalert'><button type='submit' style='background:#0b3d6e'>Test alert</button></form></div>");
   h += F("<div class='card'><label style='margin-top:0'>Light sensor</label>");
   h += "<div>Reading right now: <b>" + String((int)ldrLevel) + "</b>";
   if (dimReady()) h += "<br>Learned: lights on " + String(ldrBright) + ", lights off " + String(ldrDark);
@@ -2011,6 +2246,12 @@ void handleSave() {
   prefs.putBool("autoupd", server.hasArg("autoupd"));
   if (server.hasArg("theme")) prefs.putUChar("theme", server.arg("theme").toInt() % NUM_THEMES);
   prefs.putBool("autodim", server.hasArg("autodim"));
+  { uint8_t m = 0; for (int i = 0; i < 5; i++) if (server.hasArg("al" + String(i))) m |= 1 << i; prefs.putUChar("al_mask", m); }
+  { String w = server.arg("watch"); w.toUpperCase(); w.replace(" ", ""); prefs.putString("al_watch", w.substring(0, 80)); }
+  prefs.putBool("al_sound", server.hasArg("alsound"));
+  if (server.hasArg("alvol")) prefs.putUChar("al_vol", constrain(server.arg("alvol").toInt(), 1, 3));
+  if (server.hasArg("qf")) prefs.putInt("al_qf", constrain(server.arg("qf").toInt(), -1, 23));
+  if (server.hasArg("qt")) prefs.putInt("al_qt", constrain(server.arg("qt").toInt(), 0, 23));
   if (server.hasArg("dimlvl")) prefs.putUChar("dimlvl", constrain(server.arg("dimlvl").toInt(), 8, 200));
   String h = FPSTR(PAGE_HEAD);
   h += "<div class='card ok'><b>Saved.</b> The display is restarting with your settings for " + htmlEsc(call) +
@@ -2025,6 +2266,12 @@ void startWebServer() {
   if (MDNS.begin(MDNS_NAME)) MDNS.addService("http", "tcp", 80);
   server.on("/", HTTP_GET, handleRoot);
   server.on("/save", HTTP_POST, handleSave);
+  server.on("/testalert", HTTP_POST, []() {
+    settingsShown = false;
+    fullRedraw();
+    raiseAlert(AL_TEST, "Test alert - your display is working");
+    server.sendHeader("Location", "/"); server.send(303, "text/plain", "");
+  });
   server.on("/ldr", HTTP_POST, []() {
     int v = (int)ldrLevel;
     if (server.arg("which") == "on") { ldrBright = v; prefs.putInt("ldrB", v); }
@@ -2135,6 +2382,7 @@ void checkTouch() {
     if (held < 30) return;              // ignore noise
     int dx = xLast - x0, dy = yLast - y0;
     if (settingsShown) { settingsShown = false; fullRedraw(); return; }
+    if (bannerOn && y0 < 34 && abs(dx) < 50 && abs(dy) < 40) { closeBanner(); return; }
     bool swipeH = abs(dx) > 50 && abs(dx) >= abs(dy);
     bool swipeV = abs(dy) > 40 && abs(dy) > abs(dx);
     if (page == P_POTA && !swipeH && potaTouch(x0, y0, dy, swipeV)) return;
@@ -2245,7 +2493,8 @@ void setup() {
   detectScreen();
   applyScreenMode();
   hw.setBrightness(255);
-  analogSetPinAttenuation(PIN_LDR, ADC_0db);   // most sensitive range; the sensor's swing is small
+  analogSetPinAttenuation(PIN_LDR, ADC_0db);
+  initSpeaker();   // most sensitive range; the sensor's swing is small
   // the canvas is allocated first, while memory is still in one piece
   lcd.setColorDepth(8);
   canvasOk = lcd.createSprite(320, 240) != nullptr && lcd.createPalette();
@@ -2300,6 +2549,7 @@ void setup() {
 void loop() {
   server.handleClient();
   serviceBrightness();
+  serviceAlerts();
   confirmFirmwareIfStable();
   static bool wasUpdating = false;
   if (updState != UPD_IDLE) { wasUpdating = true; loopParked = true; drawUpdateScreen(); delay(50); return; }
@@ -2343,6 +2593,7 @@ void loop() {
     drawPage();
     lastPeriodicDraw = millis();
   }
+  if (bannerOn && canvasDirty && dirtyY0 < 30) drawBanner();   // keep the banner on top of fresh drawing
   if (canvasDirty) present();
   delay(15);
 }
