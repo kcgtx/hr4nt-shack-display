@@ -1,5 +1,5 @@
 /*
-  HR4NT Shack Display  v1.6.1
+  HR4NT Shack Display  v1.6.2
   Board: ESP32-2432S028R "Cheap Yellow Display" (CYD), 2.8" 320x240, resistive touch
 
   Pages (tap the screen = next page, swipe left/right = next/previous):
@@ -53,7 +53,7 @@
 #include "logo_jpg.h"
 #include "rootcas.h"
 
-static const char* FW_VERSION = "1.6.1";
+static const char* FW_VERSION = "1.6.2";
 static const char* SETUP_AP   = "HR4NT-Display-Setup";
 static const char* MDNS_NAME  = "hamdisplay";
 
@@ -973,6 +973,18 @@ void serviceUpdates(uint32_t now) {
 // a wait of "ms" plus up to 20% more, chosen at random, so displays spread their requests out
 uint32_t jitter(uint32_t ms) { return ms + esp_random() % (ms / 5 + 1); }
 
+// If memory gets too chopped up for secure downloads (each needs a block of about 16 KB),
+// restart cleanly instead of quietly showing old data. Settings are kept.
+void guardMemory() {
+  static uint32_t lowSince = 0;
+  if (heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) >= 18 * 1024) { lowSince = 0; return; }
+  if (lowSince == 0) { lowSince = millis(); return; }
+  if (millis() - lowSince > 10UL * 60UL * 1000UL) {
+    prefs.putString("lastwhy", "memory cleanup restart");
+    ESP.restart();
+  }
+}
+
 void fetchTask(void*) {
   const uint32_t MIN = 60000UL;
   // next time each feed is due; 0 = fetch now
@@ -1008,6 +1020,7 @@ void fetchTask(void*) {
     }
     serviceCluster();
     serviceUpdates(millis());
+    guardMemory();
     vTaskDelay(pdMS_TO_TICKS(50));
   }
 }
