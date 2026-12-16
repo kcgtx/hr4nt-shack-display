@@ -5,6 +5,7 @@
   .wrap { max-width:1100px; margin:0 auto; padding:0 24px; }
   header.hero { background:linear-gradient(135deg, var(--navy), var(--navy2)); color:#fff; padding:56px 0 64px; }
   .hero .wrap { display:flex; gap:48px; align-items:center; }
+  .eyebrow { color:#ffbf7a; font-weight:800; font-size:15px; letter-spacing:.14em; text-transform:uppercase; margin:0 0 8px; }
   .hero img { width:200px; height:200px; border-radius:50%; background:#000; flex:none; box-shadow:0 8px 30px rgba(0,0,0,.35); }
   .hero h1 { font-size:40px; line-height:1.15; margin:0 0 14px; }
   .hero p { font-size:19px; margin:0 0 26px; color:#e6eef8; max-width:620px; }

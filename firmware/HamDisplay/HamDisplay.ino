@@ -1,5 +1,5 @@
 /*
-  HR4NT Shack Display  v2.0.0
+  HR4NT Shack Dashboard
   Board: ESP32-2432S028R "Cheap Yellow Display" (CYD), 2.8" 320x240, resistive touch
 
   Pages (tap the screen = next page, swipe left/right = next/previous):
@@ -55,8 +55,8 @@
 #include "types.h"
 #include "prop.h"
 
-static const char* FW_VERSION = "2.0.4";
-static const char* SETUP_AP   = "HR4NT-Display-Setup";
+static const char* FW_VERSION = "2.0.5";
+static const char* SETUP_AP   = "HR4NT-Dashboard-Setup";
 static const char* MDNS_NAME  = "hamdisplay";
 
 // ---- station settings: entered by the owner on the settings page, kept in flash ----
@@ -510,7 +510,7 @@ bool beginHttps(HTTPClient& http, WiFiClientSecure& client, const char* url) {
   http.setTimeout(15000);
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   if (!http.begin(client, url)) return false;
-  http.setUserAgent(String("HR4NT-ShackDisplay/") + FW_VERSION + " (" + CALLSIGN + ")");
+  http.setUserAgent(String("HR4NT-ShackDashboard/") + FW_VERSION + " (" + CALLSIGN + ")");
   return true;
 }
 
@@ -997,7 +997,7 @@ bool checkLatestVersion() {
   http.setTimeout(15000);
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   if (!http.begin(client, String(UPDATE_BASE) + "version.txt")) { setUpdNote("Update check failed"); return false; }
-  http.setUserAgent(String("HR4NT-ShackDisplay/") + FW_VERSION);
+  http.setUserAgent(String("HR4NT-ShackDashboard/") + FW_VERSION);
   int code = http.GET();
   String v = code == 200 ? http.getString() : String("");
   http.end();
@@ -1976,7 +1976,7 @@ void drawMessage(const String& l1, const String& l2, const String& l3) {
   lcd.fillScreen(C_BG);
   lcd.fillRect(0, 0, 320, 22, C_HEADER);
   setFont(&fonts::Font2, C_WHITE, C_HEADER, D_ML);
-  lcd.drawString(String(configured ? CALLSIGN : "HR4NT") + "  SHACK DISPLAY", 6, 11);
+  lcd.drawString(String(configured ? CALLSIGN : "HR4NT") + "  SHACK DASHBOARD", 6, 11);
   setFont(&fonts::Font2, C_WHITE, C_BG, D_MC);
   lcd.drawString(l1, 160, 90);
   lcd.setTextColor(C_CYAN, C_BG);
@@ -2346,7 +2346,7 @@ String settingsUrl() { return "http://" + WiFi.localIP().toString() + "/"; }
 
 static const char PAGE_HEAD[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>HR4NT Shack Display</title><style>
+<title>HR4NT Shack Dashboard</title><style>
 body{margin:0;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;background:#f3f6fa;color:#1b2533}
 header{background:#0b3d6e;color:#fff;padding:18px 20px}header h1{margin:0;font-size:20px}
 header p{margin:4px 0 0;opacity:.85;font-size:14px}
@@ -2361,7 +2361,7 @@ button{width:100%;margin-top:20px;font-size:18px;font-weight:700;padding:14px;bo
 .err{background:#fdecea;color:#9b1c13;border-radius:8px;padding:12px;margin-bottom:14px}
 .ok{background:#e7f6ec;color:#17643a;border-radius:8px;padding:12px}
 footer{text-align:center;font-size:13px;color:#7a8595;padding:8px 0 24px}
-</style></head><body><header><h1>HR4NT Shack Display</h1><p>Station settings</p></header><main>)HTML";
+</style></head><body><header><h1>HR4NT Shack Dashboard</h1><p>Station settings</p></header><main>)HTML";
 
 void sendSettingsPage(const String& err, const String& call, const String& grid, const String& place, int tz, bool met) {
   String h = FPSTR(PAGE_HEAD);
@@ -2760,7 +2760,7 @@ void setup() {
   WiFiManager wm;
   wm.setAPCallback(onPortalStart);
   wm.setConfigPortalTimeout(0);
-  wm.setTitle("HR4NT Shack Display");
+  wm.setTitle("HR4NT Shack Dashboard");
   if (!wm.autoConnect(SETUP_AP)) ESP.restart();
   if (portalRan) {                   // start clean after Wi-Fi setup so the settings page answers right away
     drawMessage("Wi-Fi saved", "Restarting...", "");

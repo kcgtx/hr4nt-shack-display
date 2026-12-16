@@ -1,12 +1,12 @@
-# HR4NT Shack Display
+# HR4NT Shack Dashboard
 
-A touchscreen ham radio shack display for the ESP32-2432S028R "Cheap Yellow Display," a board that costs about $21. A project of [Ham Radio for Non-Techies](https://hamradiofornontechies.com).
+A touchscreen ham radio shack dashboard for the ESP32-2432S028R "Cheap Yellow Display," a board that costs about $21. A project of [Ham Radio for Non-Techies](https://hamradiofornontechies.com).
 
 **Install it from your browser:** https://kcgtx.github.io/hr4nt-shack-display/ (Chrome or Edge on a computer, display plugged in by USB).
 
 ## First-time setup
 
-1. Power the display. Scan the first QR code on the screen to join the Wi-Fi network **HR4NT-Display-Setup**. Then scan the second one, or open **192.168.4.1** in your phone's browser. Tap **Configure WiFi** and pick your home network (2.4 GHz).
+1. Power the display. Scan the first QR code on the screen to join the Wi-Fi network **HR4NT-Dashboard-Setup**. Then scan the second one, or open **192.168.4.1** in your phone's browser. Tap **Configure WiFi** and pick your home network (2.4 GHz).
 2. The display then shows a QR code. Scan it with your phone camera, or type the address shown under it. Your phone has to be on the same Wi-Fi as the display.
 3. Enter your callsign, grid square, time zone, a name for your local clock, and your weather units. Tap **Save and restart**.
 

@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>HR4NT Shack Display | Free Ham Radio Clock for the ESP32 Cheap Yellow Display</title>
-<meta name="description" content="Turn a $21 ESP32 Cheap Yellow Display into a ham radio shack clock with solar data, band conditions, POTA spots, DX cluster, satellites, and a gray line map. One-click install from your browser.">
+<title>HR4NT Shack Dashboard | Free Ham Radio Dashboard for the ESP32 Cheap Yellow Display</title>
+<meta name="description" content="Turn a $21 ESP32 Cheap Yellow Display into a ham radio shack dashboard with solar data, band conditions, POTA spots, DX cluster, satellites, and a gray line map. One-click install from your browser.">
 <script type="module" src="https://unpkg.com/esp-web-tools@10.5.2/dist/web/install-button.js?module"></script>
 <link rel="stylesheet" href="style.css">
 </head>
@@ -14,7 +14,8 @@
   <div class="wrap">
     <img src="logo.jpg" alt="Ham Radio for Non-Techies emblem">
     <div>
-      <h1>Turn a $21 screen into your ham shack clock</h1>
+      <div class="eyebrow">HR4NT Shack Dashboard</div>
+      <h1>Turn a $21 screen into your ham shack dashboard</h1>
       <p>Band conditions, solar data, POTA spots, DX spots, satellite passes, and a day-and-night world map, all on a little touchscreen next to your radio. You don't need to know anything about computers or code. Just follow the steps on this page.</p>
       <div class="install-box">
         <esp-web-install-button manifest="manifest.json">
@@ -62,7 +63,7 @@
       <li><h3>Move the display to its new home</h3>
         <p>When the page says the install is done, unplug the display from your computer. Plug it into any USB phone charger near your radio. You're done with the computer.</p></li>
       <li><h3>Connect the display to your Wi-Fi</h3>
-        <p>The screen now shows <b>WI-FI SETUP</b> with two square codes. Open your phone's camera and point it at the <b>first</b> code. Tap the message that pops up to join the display's own Wi-Fi, called <b>HR4NT-Display-Setup</b>.</p>
+        <p>The screen now shows <b>WI-FI SETUP</b> with two square codes. Open your phone's camera and point it at the <b>first</b> code. Tap the message that pops up to join the display's own Wi-Fi, called <b>HR4NT-Dashboard-Setup</b>.</p>
         <div class="tip">If your phone says "no internet" or asks whether to stay connected, choose <b>Stay connected</b> or <b>Keep</b>. That's normal. The display isn't on the internet yet.</div></li>
       <li><h3>Pick your home Wi-Fi</h3>
         <p>Point your camera at the <b>second</b> code, or type <b>192.168.4.1</b> into your phone's web browser. A page opens. Tap <b>Configure WiFi</b>, tap the name of your home Wi-Fi, type your Wi-Fi password, and tap <b>Save</b>.</p>
@@ -153,7 +154,7 @@
     <details><summary>The list in step 2 is empty</summary><p>First, try a different USB cable. Many cables only charge. If that doesn't help and you're on Windows, your computer needs a small free driver. Search for <b>CH340 driver WCH</b>, download it from the WCH website, install it, unplug the display, plug it back in, and click the orange button again.</p></details>
     <details><summary>It says "Failed to open serial port"</summary><p>Another program or browser tab is already talking to the display. Close other tabs and programs that might use it, unplug the display, plug it back in, and press F5 to reload this page.</p></details>
     <details><summary>It can't connect when I click Install</summary><p>Hold the <b>BOOT</b> button on the back of the display, click Install, and let go when the progress bar starts moving.</p></details>
-    <details><summary>My phone joined HR4NT-Display-Setup but nothing opened</summary><p>That's common. Stay connected to HR4NT-Display-Setup, open your phone's web browser, and type <b>192.168.4.1</b> where you'd normally type a website. Or scan the second code on the display.</p></details>
+    <details><summary>My phone joined HR4NT-Dashboard-Setup but nothing opened</summary><p>That's common. Stay connected to HR4NT-Dashboard-Setup, open your phone's web browser, and type <b>192.168.4.1</b> where you'd normally type a website. Or scan the second code on the display.</p></details>
     <details><summary>My home Wi-Fi isn't in the list</summary><p>The display only sees regular (2.4 GHz) Wi-Fi, not "5G" Wi-Fi. If your router shows two names, pick the one without "5G." Also make sure the display isn't too far from your router.</p></details>
     <details><summary>The page from the "ALMOST DONE" code won't load</summary><p>Your phone is probably on a different Wi-Fi than the display. Open your phone's Wi-Fi settings, switch to the network you picked in step 6, turn off mobile data for a moment, and scan the code again. The first load can take up to 30 seconds.</p></details>
     <details><summary>I typed the wrong Wi-Fi password, or I changed my Wi-Fi</summary><p>Press and hold the <b>BOOT</b> button on the back of the display for five seconds. It forgets the old Wi-Fi and shows the WI-FI SETUP screen again.</p></details>
