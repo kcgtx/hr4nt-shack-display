@@ -55,7 +55,7 @@
 #include "types.h"
 #include "prop.h"
 
-static const char* FW_VERSION = "2.0.5";
+static const char* FW_VERSION = "2.0.6";
 static const char* SETUP_AP   = "HR4NT-Dashboard-Setup";
 static const char* MDNS_NAME  = "hamdisplay";
 
@@ -989,24 +989,51 @@ bool isNewer(const String& a, const String& b) {      // a newer than b?
 }
 void setUpdNote(const String& n) { lock(); updNote = n; unlock(); }
 
+// Fetches a file from GitHub one redirect at a time. GitHub sends every download on to
+// a second server, and the ESP32's secure client forgets its certificate list each time
+// a connection closes, so every hop gets a fresh client with the list attached again.
+// Returns the last HTTP code. On 200, finalUrl is where the file really is and, when
+// body is given, the file's text is read into it.
+int githubGet(String url, String& finalUrl, String* body, char* err, size_t errLen) {
+  if (err && errLen) err[0] = 0;
+  for (int hop = 0; hop < 5; hop++) {
+    // when only the link is wanted, stop once GitHub hands us off to its file server
+    if (!body && hop > 0 && !url.startsWith("https://github.com/")) { finalUrl = url; return 200; }
+    WiFiClientSecure client;
+    client.setCACertBundle(CA_BUNDLE, sizeof(CA_BUNDLE));
+    client.setTimeout(15);
+    HTTPClient http;
+    http.setTimeout(15000);
+    http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+    if (!http.begin(client, url)) return -1;
+    const char* keys[] = {"Location"};
+    http.collectHeaders(keys, 1);
+    http.setUserAgent(String("HR4NT-ShackDashboard/") + FW_VERSION);
+    int code = http.GET();
+    if (code < 0 && err) client.lastError(err, errLen);
+    if (code >= 300 && code < 400) {
+      String loc = http.header("Location");
+      http.end();
+      if (!loc.startsWith("https://")) return code;
+      url = loc;
+      continue;
+    }
+    if (code == 200) { finalUrl = url; if (body) *body = http.getString(); }
+    http.end();
+    return code;
+  }
+  return -1;
+}
+
 bool checkLatestVersion() {
-  WiFiClientSecure client;
-  client.setCACertBundle(CA_BUNDLE, sizeof(CA_BUNDLE));
-  client.setTimeout(15);
-  HTTPClient http;
-  http.setTimeout(15000);
-  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-  if (!http.begin(client, String(UPDATE_BASE) + "version.txt")) { setUpdNote("Update check failed"); return false; }
-  http.setUserAgent(String("HR4NT-ShackDashboard/") + FW_VERSION);
-  int code = http.GET();
-  String v = code == 200 ? http.getString() : String("");
-  http.end();
+  String v, where; char e[80];
+  int code = githubGet(String(UPDATE_BASE) + "version.txt", where, &v, e, sizeof(e));
   v.trim();
-  bool ok = v.length() >= 5 && v.length() <= 12 && isdigit(v[0]);
+  bool ok = code == 200 && v.length() >= 5 && v.length() <= 12 && isdigit(v[0]);
   for (size_t i = 0; ok && i < v.length(); i++) ok = isdigit(v[i]) || v[i] == '.';
   if (!ok) {
     String why = code == 200 ? String("bad version file") : String(code);
-    if (code < 0) { char e[80] = ""; client.lastError(e, sizeof(e)); if (e[0]) why += String(": ") + e; }
+    if (code < 0 && e[0]) why += String(": ") + e;
     setUpdNote("Update check failed (" + why + "). Trying again in a few minutes.");
     return false;
   }
@@ -1055,20 +1082,27 @@ void installUpdate() {
   for (int i = 0; i < 100 && !loopParked; i++) vTaskDelay(pdMS_TO_TICKS(20));
   if (canvasOk) { canvasOk = false; lcd.deleteSprite(); }   // free ~77 KB for the download
   dxClient.stop();                    // free memory for the download
-  WiFiClientSecure client;
-  client.setCACertBundle(CA_BUNDLE, sizeof(CA_BUNDLE));
-  client.setTimeout(30);
-  httpUpdate.rebootOnUpdate(false);
-  httpUpdate.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-  httpUpdate.onProgress([](int cur, int total) { if (total > 0) updPct = (int)((int64_t)cur * 100 / total); });
-  t_httpUpdate_return r = httpUpdate.update(client, String(UPDATE_BASE) + UPDATE_BIN);
+  // find where GitHub really keeps the file, then download it on one fresh connection
+  String where; char e[80];
+  int code = githubGet(String(UPDATE_BASE) + UPDATE_BIN, where, nullptr, e, sizeof(e));
+  t_httpUpdate_return r = HTTP_UPDATE_FAILED;
+  if (code == 200) {
+    WiFiClientSecure client;
+    client.setCACertBundle(CA_BUNDLE, sizeof(CA_BUNDLE));
+    client.setTimeout(30);
+    httpUpdate.rebootOnUpdate(false);
+    httpUpdate.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+    httpUpdate.onProgress([](int cur, int total) { if (total > 0) updPct = (int)((int64_t)cur * 100 / total); });
+    r = httpUpdate.update(client, where);
+  }
   if (r == HTTP_UPDATE_OK) {
     updState = UPD_DONE;
     vTaskDelay(pdMS_TO_TICKS(2500));
     ESP.restart();
   }
-  setUpdNote("Update failed: " + httpUpdate.getLastErrorString());
-  prefs.putString("updfail", httpUpdate.getLastErrorString());
+  String why = code == 200 ? httpUpdate.getLastErrorString() : String("download link (") + code + (e[0] ? String(": ") + e : String("")) + ")";
+  setUpdNote("Update failed: " + why);
+  prefs.putString("updfail", why);
   // the canvas was freed; restarting is the cleanest way to get it back in one piece
   vTaskDelay(pdMS_TO_TICKS(3000));
   ESP.restart();

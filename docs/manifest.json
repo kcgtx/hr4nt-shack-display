@@ -1,6 +1,6 @@
 {
   "name": "HR4NT Shack Dashboard",
-  "version": "2.0.5",
+  "version": "2.0.6",
   "new_install_prompt_erase": true,
   "builds": [
     {
