@@ -55,7 +55,7 @@
 #include "types.h"
 #include "prop.h"
 
-static const char* FW_VERSION = "2.0.3";
+static const char* FW_VERSION = "2.0.4";
 static const char* SETUP_AP   = "HR4NT-Display-Setup";
 static const char* MDNS_NAME  = "hamdisplay";
 
@@ -1020,6 +1020,34 @@ bool checkLatestVersion() {
 }
 
 volatile bool loopParked = false;     // the display loop has stopped drawing on the canvas
+volatile bool parkReq = false;        // asks the display loop to pause for a moment
+
+// A secure connection that checks GitHub's certificates needs about 40 KB in a few
+// big pieces, and a display that has been running a while rarely has them. The
+// screen canvas is the one big piece we own, so we lend it out for the few seconds
+// the connection takes. The panel keeps showing the last picture meanwhile.
+bool lendCanvas() {
+  if (!canvasOk) return false;
+  loopParked = false;
+  parkReq = true;
+  for (int i = 0; i < 100 && !loopParked; i++) vTaskDelay(pdMS_TO_TICKS(20));
+  if (!loopParked) { parkReq = false; return false; }
+  canvasOk = false;
+  lcd.deleteSprite();
+  return true;
+}
+volatile bool redrawReq = false;
+void takeCanvasBack() {
+  lcd.setColorDepth(8);
+  if (lcd.createSprite(320, 240) == nullptr || !lcd.createPalette()) {
+    prefs.putString("lastwhy", "memory (canvas)");
+    ESP.restart();                     // a clean start gets the canvas back in one piece
+  }
+  applyTheme();
+  canvasOk = true;
+  redrawReq = true;
+  parkReq = false;
+}
 void installUpdate() {
   updPct = 0;
   loopParked = false;
@@ -1054,9 +1082,12 @@ void serviceUpdates(uint32_t now) {
   bool wantInstall = updInstallRequested;
   updCheckRequested = updInstallRequested = false;
   nextCheck = now + 3000000UL + esp_random() % 1200000UL;    // 50 to 70 minutes
-  if (!checkLatestVersion()) { nextCheck = now + 240000UL + esp_random() % 120000UL; return; }   // retry in 4-6 minutes
+  bool lent = lendCanvas();
+  bool ok = checkLatestVersion();
   lock(); String latest = updLatest; unlock();
-  if (isNewer(latest, FW_VERSION) && (wantInstall || autoUpdate)) installUpdate();
+  if (ok && isNewer(latest, FW_VERSION) && (wantInstall || autoUpdate)) installUpdate();   // restarts when done
+  if (lent) takeCanvasBack();
+  if (!ok) nextCheck = now + 240000UL + esp_random() % 120000UL;   // retry in 4-6 minutes
 }
 
 // work out band predictions from the latest solar flux and K index
@@ -2759,6 +2790,8 @@ void setup() {
 }
 
 void loop() {
+  if (parkReq && updState == UPD_IDLE) { loopParked = true; delay(10); return; }   // canvas is lent out
+  if (redrawReq) { redrawReq = false; if (!settingsShown) fullRedraw(); }   // the settings QR is drawn straight on the panel
   server.handleClient();
   serviceBrightness();
   serviceAlerts();
