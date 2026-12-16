@@ -84,7 +84,7 @@
     <p class="lead">After the install finishes, unplug the display from the computer and power it from any USB charger.</p>
     <div class="grid">
       <div class="card"><div class="num">1</div><h3>Install</h3><p>Click <b>Install on my display</b>, choose the port, and confirm. It takes about a minute. If it can't connect, hold the <b>BOOT</b> button on the back while you click Install.</p></div>
-      <div class="card"><div class="num">2</div><h3>Connect to Wi-Fi</h3><p>On your phone, join the network <b>HR4NT-Display-Setup</b>, then pick your home Wi-Fi and enter its password. Use a 2.4 GHz network.</p></div>
+      <div class="card"><div class="num">2</div><h3>Connect to Wi-Fi</h3><p>Scan the first QR code on the display to join <b>HR4NT-Display-Setup</b>. Then scan the second one, or open <b>192.168.4.1</b> in your phone's browser. Tap <b>Configure WiFi</b>, pick your home network (2.4 GHz), and enter its password.</p></div>
       <div class="card"><div class="num">3</div><h3>Enter your station</h3><p>Scan the QR code on the display with your phone camera. Enter your callsign, grid square, and time zone, then tap <b>Save and restart</b>.</p></div>
     </div>
   </div>
@@ -115,6 +115,7 @@
     <details><summary>No port shows up in the list</summary><p>Try a different USB cable, since many cables only carry power. On Windows, you may need the <b>CH340</b> USB driver, which you can get from the chip maker WCH. Install it, unplug the display, plug it back in, and try again.</p></details>
     <details><summary>The install starts but fails to connect</summary><p>Hold the <b>BOOT</b> button on the back of the display, click Install, and let go once the progress bar starts. Close any other program or browser tab that might be using the port.</p></details>
     <details><summary>The screen stays white after installing</summary><p>A few boards use a different screen chip (ST7789). Support for those boards is on the way. In the meantime, you can build the firmware yourself with <code>SCREEN_TYPE 2</code> from the source code on GitHub.</p></details>
+    <details><summary>My phone joined HR4NT-Display-Setup but nothing opened</summary><p>Most phones open the setup page by themselves, but many don't. Stay connected to HR4NT-Display-Setup (choose <b>Stay connected</b> or <b>Keep</b> if your phone warns about no internet), then open your browser and go to <b>192.168.4.1</b>. You can also scan the second QR code on the display.</p></details>
     <details><summary>My home network doesn't appear during Wi-Fi setup</summary><p>The display only sees 2.4 GHz networks. Many routers broadcast a 2.4 GHz network and a 5 GHz network with different names. Pick the 2.4 GHz one.</p></details>
     <details><summary>The QR code page won't open on my phone</summary><p>Your phone has to be on the same Wi-Fi as the display. Turn off mobile data for a moment and try again. The first load can take a few seconds.</p></details>
     <details><summary>How do I change my settings later?</summary><p>Touch and hold the screen for two seconds, then let go. The QR code comes back. Tap the screen to close it.</p></details>

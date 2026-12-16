@@ -1,14 +1,26 @@
 {
   "name": "HR4NT Shack Display",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "new_install_prompt_erase": true,
   "builds": [
     {
       "chipFamily": "ESP32",
       "parts": [
         {
-          "path": "firmware/HR4NT-ShackDisplay-full.bin",
-          "offset": 0
+          "path": "firmware/bootloader.bin",
+          "offset": 4096
+        },
+        {
+          "path": "firmware/partitions.bin",
+          "offset": 32768
+        },
+        {
+          "path": "firmware/boot_app0.bin",
+          "offset": 57344
+        },
+        {
+          "path": "firmware/HR4NT-ShackDisplay-app.bin",
+          "offset": 65536
         }
       ]
     }

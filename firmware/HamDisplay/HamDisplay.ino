@@ -1,5 +1,5 @@
 /*
-  HR4NT Shack Display  v1.4.1
+  HR4NT Shack Display  v1.4.2
   Board: ESP32-2432S028R "Cheap Yellow Display" (CYD), 2.8" 320x240, resistive touch
 
   Pages (tap the screen = next page, swipe left/right = next/previous):
@@ -53,7 +53,7 @@
 #include "logo_jpg.h"
 #include "rootcas.h"
 
-static const char* FW_VERSION = "1.4.1";
+static const char* FW_VERSION = "1.4.2";
 static const char* SETUP_AP   = "HR4NT-Display-Setup";
 static const char* MDNS_NAME  = "hamdisplay";
 
@@ -1943,7 +1943,24 @@ void drawBoot(const String& status) {
 bool portalRan = false;
 void onPortalStart(WiFiManager*) {
   portalRan = true;
-  drawMessage("Wi-Fi setup: on your phone, join", SETUP_AP, "then pick your home network");
+  // two QR codes: the first joins the setup network, the second opens the setup page
+  lcd.fillScreen(C_BG);
+  lcd.fillRect(0, 0, 320, 22, C_HEADER);
+  setFont(&fonts::Font2, C_WHITE, C_HEADER, D_ML);
+  lcd.drawString("WI-FI SETUP", 6, 11);
+  for (int i = 0; i < 2; i++) {
+    int x = i == 0 ? 22 : 178;
+    lcd.fillRect(x, 48, 120, 120, C_WHITE);
+    if (i == 0) lcd.qrcode(String("WIFI:T:nopass;S:") + SETUP_AP + ";;", x + 4, 52, 112, 3);
+    else        lcd.qrcode("http://192.168.4.1/", x + 4, 52, 112, 3);
+    setFont(&fonts::Font2, C_ORANGE, C_BG, D_MC);
+    lcd.drawString(i == 0 ? "1. Join this Wi-Fi" : "2. Open setup page", x + 60, 36);
+  }
+  setFont(&fonts::Font2, C_WHITE, C_BG, D_MC);
+  lcd.drawString(String("Or join ") + SETUP_AP, 160, 186);
+  lcd.drawString("then open 192.168.4.1 in your browser", 160, 204);
+  setFont(&fonts::Font0, C_GREY, C_BG, D_MC);
+  lcd.drawString("Pick your 2.4 GHz home network, enter its password", 160, 226);
 }
 
 // =================================================================
