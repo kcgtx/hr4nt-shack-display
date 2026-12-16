@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Install the HR4NT Shack Display | Free Ham Radio Clock for the ESP32 Cheap Yellow Display</title>
+<title>HR4NT Shack Display | Free Ham Radio Clock for the ESP32 Cheap Yellow Display</title>
 <meta name="description" content="Turn a $15 ESP32 Cheap Yellow Display into a ham radio shack clock with solar data, band conditions, POTA spots, DX cluster, satellites, and a gray line map. One-click install from your browser.">
 <script type="module" src="https://unpkg.com/esp-web-tools@10.5.2/dist/web/install-button.js?module"></script>
 <style>
@@ -36,6 +36,15 @@
   summary { font-weight:700; cursor:pointer; color:var(--navy); }
   details p { color:var(--muted); margin:10px 0 0; }
   code { background:#eef2f7; padding:2px 6px; border-radius:5px; }
+  ol.big { list-style:none; counter-reset:step; padding:0; margin:0 auto; max-width:820px; }
+  ol.big > li { counter-increment:step; position:relative; background:#fff; border:1px solid var(--line); border-radius:14px; padding:20px 22px 20px 78px; margin-bottom:14px; }
+  ol.big > li::before { content:counter(step); position:absolute; left:20px; top:18px; width:40px; height:40px; border-radius:50%; background:var(--orange); color:#fff; font-weight:700; font-size:19px; display:flex; align-items:center; justify-content:center; }
+  ol.big h3 { margin:0 0 6px; font-size:19px; color:var(--navy); }
+  ol.big p { margin:6px 0 0; color:#3b4656; }
+  .tip { background:#eaf3ff; border-left:4px solid var(--navy2); border-radius:8px; padding:10px 14px; margin-top:10px; color:#24364d; font-size:15px; }
+  .screen { display:flex; gap:16px; align-items:flex-start; }
+  .screen b.tag { flex:none; display:inline-block; background:var(--navy); color:#fff; border-radius:6px; padding:4px 10px; font-size:13px; letter-spacing:.5px; }
+  .card.left h3, .card.left p { text-align:left; }
   footer { background:var(--navy); color:#cfdcec; text-align:center; padding:28px 0; font-size:15px; }
   footer a { color:#fff; }
   @media (max-width:860px) {
@@ -52,15 +61,15 @@
   <div class="wrap">
     <img src="logo.jpg" alt="Ham Radio for Non-Techies emblem">
     <div>
-      <h1>Your ham shack clock, installed in one click</h1>
-      <p>Turn a $15 ESP32 Cheap Yellow Display into a touchscreen station display with solar data, band conditions, POTA spots, DX cluster, satellite passes, and a live gray line map. No software to install and nothing to code.</p>
+      <h1>Turn a $15 screen into your ham shack clock</h1>
+      <p>Band conditions, solar data, POTA spots, DX spots, satellite passes, and a day-and-night world map, all on a little touchscreen next to your radio. You don't need to know anything about computers or code. Just follow the steps on this page.</p>
       <div class="install-box">
         <esp-web-install-button manifest="manifest.json">
           <button slot="activate">Install on my display</button>
-          <div slot="unsupported" class="warn">Your browser can't install to USB devices. Open this page in <b>Google Chrome</b> or <b>Microsoft Edge</b> on a Windows, Mac, or Linux computer. Phones and tablets won't work for this step.</div>
+          <div slot="unsupported" class="warn">This page can't talk to your display from this browser. Please open this page in <b>Google Chrome</b> or <b>Microsoft Edge</b> on a laptop or desktop computer. Phones and tablets can't do this step.</div>
           <div slot="not-allowed" class="warn">This page has to be opened over a secure (https) connection to install.</div>
         </esp-web-install-button>
-        <p>Plug your display into this computer with a USB data cable first, then click the button and pick its port from the list.</p>
+        <p>Before you click: plug the display into this computer with its USB cable. The full steps are below.</p>
       </div>
     </div>
   </div>
@@ -69,57 +78,110 @@
 <section>
   <div class="wrap">
     <h2>What you need</h2>
-    <p class="lead">You probably have everything except the display, and that costs about the same as a pizza.</p>
+    <p class="lead">Three things. You probably already have two of them.</p>
     <div class="grid">
-      <div class="card"><h3>The display</h3><p>An <b>ESP32-2432S028R</b>, often sold as the "Cheap Yellow Display." It must say 2432S028<b>R</b>. The R means resistive touch, and other models won't work.</p></div>
-      <div class="card"><h3>A USB data cable</h3><p>Micro USB on most boards, USB-C on some. A charge-only cable powers the display, but your computer won't see it. If no port shows up, try another cable.</p></div>
-      <div class="card"><h3>Chrome or Edge</h3><p>On a Windows, Mac, or Linux computer. You only need the computer for the first install. After that, updates arrive over Wi-Fi.</p></div>
-    </div>
-  </div>
-</section>
-
-<section class="alt steps">
-  <div class="wrap">
-    <h2>Up and running in about five minutes</h2>
-    <p class="lead">After the install finishes, unplug the display from the computer and power it from any USB charger.</p>
-    <div class="grid">
-      <div class="card"><div class="num">1</div><h3>Install</h3><p>Click <b>Install on my display</b>, choose the port, and confirm. It takes about a minute. If it can't connect, hold the <b>BOOT</b> button on the back while you click Install.</p></div>
-      <div class="card"><div class="num">2</div><h3>Connect to Wi-Fi</h3><p>Scan the first QR code on the display to join <b>HR4NT-Display-Setup</b>. Then scan the second one, or open <b>192.168.4.1</b> in your phone's browser. Tap <b>Configure WiFi</b>, pick your home network (2.4 GHz), and enter its password.</p></div>
-      <div class="card"><div class="num">3</div><h3>Enter your station</h3><p>Scan the QR code on the display with your phone camera. Enter your callsign, grid square, and time zone, then tap <b>Save and restart</b>.</p></div>
-    </div>
-  </div>
-</section>
-
-<section>
-  <div class="wrap">
-    <h2>What your display shows</h2>
-    <p class="lead">Nine touch pages. Swipe left or tap for the next page, and swipe right to go back.</p>
-    <div class="grid">
-      <div class="card"><h3>Clocks and band conditions</h3><p>UTC and local time, solar flux, sunspots, A and K index, X-ray class, and day and night conditions from 80 to 10 meters.</p></div>
-      <div class="card"><h3>Space weather</h3><p>NOAA radio blackout, solar radiation, and geomagnetic storm scales, plus Bz and a six-hour X-ray graph.</p></div>
-      <div class="card"><h3>Gray line map</h3><p>The day and night line across a world map, with your station marked from your grid square.</p></div>
-      <div class="card"><h3>POTA spots</h3><p>Live Parks on the Air activators. Filter by band and by SSB, CW, or data, and scroll the list.</p></div>
-      <div class="card"><h3>DX cluster</h3><p>Live DX spots, logged in with your own callsign.</p></div>
-      <div class="card"><h3>Satellites</h3><p>Where the ISS is right now, and the next passes over you for ISS, SO-50, RS-44, AO-7, and IO-117.</p></div>
-      <div class="card"><h3>VHF conditions</h3><p>Aurora, E-skip, and VHF band reports.</p></div>
-      <div class="card"><h3>Sun and moon</h3><p>Rise and set times and where each is in your sky right now.</p></div>
-      <div class="card"><h3>Local weather</h3><p>Current conditions and a four-day forecast for your grid square.</p></div>
+      <div class="card"><h3>The display</h3><p>Search Amazon for <b>ESP32-2432S028R</b>. People call it the "Cheap Yellow Display" because the back of the board is yellow. Make sure the name ends in <b>R</b>. Other versions look the same but won't work.</p></div>
+      <div class="card"><h3>A USB cable</h3><p>One usually comes in the box. If your computer doesn't notice the display, the cable is often the problem. Some cables only charge and can't carry data. Try a different one.</p></div>
+      <div class="card"><h3>A computer with Chrome or Edge</h3><p>Windows, Mac, or Linux. You only need the computer once, for the first install. After that, the display plugs into any phone charger and takes care of itself.</p></div>
     </div>
   </div>
 </section>
 
 <section class="alt">
   <div class="wrap">
+    <h2>Setting it up, one step at a time</h2>
+    <p class="lead">Plan on about ten minutes. Keep your phone handy for steps 5 through 8.</p>
+    <ol class="big">
+      <li><h3>Plug the display into your computer</h3>
+        <p>Use the USB cable. The screen may light up or stay dark. Either is fine.</p></li>
+      <li><h3>Click the orange "Install on my display" button</h3>
+        <p>It's at the top of this page. A small window pops up with a list. Pick the one that says <b>USB</b>, <b>CH340</b>, or <b>COM</b> followed by a number, then click <b>Connect</b>.</p>
+        <div class="tip">Nothing in the list? Try a different USB cable first. On Windows you may also need a small free driver called <b>CH340</b>. See "If something goes wrong" below.</div></li>
+      <li><h3>Click "Install," then say yes to erasing</h3>
+        <p>The first time, let it erase the display. That clears out whatever was on it before. Then click <b>Install</b> and wait about two minutes. Don't unplug it while the bar is moving.</p>
+        <div class="tip">If it says it can't connect: press and hold the small button labeled <b>BOOT</b> on the back of the display, click Install again, and let go when the bar starts moving.</div></li>
+      <li><h3>Move the display to its new home</h3>
+        <p>When the page says the install is done, unplug the display from your computer. Plug it into any USB phone charger near your radio. You're done with the computer.</p></li>
+      <li><h3>Connect the display to your Wi-Fi</h3>
+        <p>The screen now shows <b>WI-FI SETUP</b> with two square codes. Open your phone's camera and point it at the <b>first</b> code. Tap the message that pops up to join the display's own Wi-Fi, called <b>HR4NT-Display-Setup</b>.</p>
+        <div class="tip">If your phone says "no internet" or asks whether to stay connected, choose <b>Stay connected</b> or <b>Keep</b>. That's normal. The display isn't on the internet yet.</div></li>
+      <li><h3>Pick your home Wi-Fi</h3>
+        <p>Point your camera at the <b>second</b> code, or type <b>192.168.4.1</b> into your phone's web browser. A page opens. Tap <b>Configure WiFi</b>, tap the name of your home Wi-Fi, type your Wi-Fi password, and tap <b>Save</b>.</p>
+        <div class="tip">Many routers show two names, one of them with "5G" in it. Pick the one <b>without</b> "5G." The display can't use 5G networks.</div></li>
+      <li><h3>Put your phone back on your home Wi-Fi</h3>
+        <p>The display restarts and shows <b>ALMOST DONE</b> with one code. Before you scan it, open your phone's Wi-Fi settings and make sure it's connected to the <b>same</b> home Wi-Fi you just picked. Phones sometimes jump to a different network on their own.</p></li>
+      <li><h3>Enter your station information</h3>
+        <p>Scan the code on the display. A page opens where you type your <b>callsign</b>, your <b>grid square</b>, and your <b>time zone</b>. Tap <b>Save and restart</b>. That's it. Your display starts showing live data.</p>
+        <div class="tip">Don't know your grid square? Look up your address at <b>qrz.com/gridmapper</b>. It's 4 or 6 letters and numbers, like EM12 or EM12kx.</div></li>
+    </ol>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>Using your display</h2>
+    <p class="lead">Everything works by touching the screen.</p>
+    <div class="grid">
+      <div class="card"><h3>Next page</h3><p>Tap the screen, or swipe left, to go to the next page. There are nine.</p></div>
+      <div class="card"><h3>Back a page</h3><p>Swipe right. After three minutes without a touch, the display goes back to page 1 by itself.</p></div>
+      <div class="card"><h3>Change your settings</h3><p>Press and hold anywhere on the screen for two seconds, then let go. The settings code appears. Scan it with your phone. Tap the screen to close it.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="alt">
+  <div class="wrap">
+    <h2>What your display shows</h2>
+    <p class="lead">Nine pages of live information, updated around the clock.</p>
+    <div class="grid">
+      <div class="card"><h3>Clocks and band conditions</h3><p>Your local time and UTC, plus how each band from 80 to 10 meters is doing, day and night.</p></div>
+      <div class="card"><h3>Space weather</h3><p>The official NOAA alerts for solar storms that can wipe out the bands, plus a six-hour solar X-ray graph.</p></div>
+      <div class="card"><h3>Gray line map</h3><p>A world map showing where it's day and night, with your station marked. The edge between them is often great for DX.</p></div>
+      <div class="card"><h3>POTA spots</h3><p>Who's on the air from a park right now. Tap the buttons to show only one band, or only SSB, CW, or digital.</p></div>
+      <div class="card"><h3>DX cluster</h3><p>Stations other hams are hearing around the world, as they're reported.</p></div>
+      <div class="card"><h3>Satellites</h3><p>Where the Space Station is right now, and when it and four ham satellites pass over you next.</p></div>
+      <div class="card"><h3>VHF conditions</h3><p>Reports of aurora and sporadic E, which can open up 6 and 2 meters.</p></div>
+      <div class="card"><h3>Sun and moon</h3><p>When they rise and set where you live, and where they are in the sky right now.</p></div>
+      <div class="card"><h3>Local weather</h3><p>Today's conditions and the next four days for your area.</p></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>Updates happen by themselves</h2>
+    <p class="lead">You don't have to do anything. Here's what to expect.</p>
+    <div class="grid">
+      <div class="card"><h3>When</h3><p>Once a day, your display checks for a new version. If there is one, it downloads it over your Wi-Fi.</p></div>
+      <div class="card"><h3>What you'll see</h3><p>The screen says <b>Installing update</b> with a progress bar for a minute or two, then restarts. Your settings stay exactly as they were.</p></div>
+      <div class="card"><h3>If something goes wrong</h3><p>If a new version ever has a problem starting, the display goes back to the old version on its own. You can't break it with an update.</p></div>
+    </div>
+    <p class="lead" style="margin-top:26px">Want the update right now? Hold the screen for two seconds, scan the code, and tap <b>Check for updates</b> on your phone. To stop automatic updates, uncheck <b>Install new versions automatically</b> on that same page.</p>
+  </div>
+</section>
+
+<section class="alt">
+  <div class="wrap">
+    <h2>Screens you might see</h2>
+    <p class="lead">What each message means, and what to do.</p>
+    <details><summary>WI-FI SETUP (two square codes)</summary><p>The display doesn't know your Wi-Fi yet. Follow steps 5 and 6 above.</p></details>
+    <details><summary>ALMOST DONE (one square code)</summary><p>The display is on your Wi-Fi but doesn't know your station yet. Follow steps 7 and 8 above.</p></details>
+    <details><summary>Installing update</summary><p>A new version is being installed. Leave it plugged in. It restarts by itself in a minute or two.</p></details>
+    <details><summary>A white screen that never changes</summary><p>A few displays use a different screen part. Support for those is coming. Please let us know at hamradiofornontechies.com so we know how many people need it.</p></details>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
     <h2>If something goes wrong</h2>
-    <p class="lead">Most problems come down to the cable, the browser, or the Wi-Fi band.</p>
-    <details><summary>No port shows up in the list</summary><p>Try a different USB cable, since many cables only carry power. On Windows, you may need the <b>CH340</b> USB driver, which you can get from the chip maker WCH. Install it, unplug the display, plug it back in, and try again.</p></details>
-    <details><summary>The install starts but fails to connect</summary><p>Hold the <b>BOOT</b> button on the back of the display, click Install, and let go once the progress bar starts. Close any other program or browser tab that might be using the port.</p></details>
-    <details><summary>The screen stays white after installing</summary><p>A few boards use a different screen chip (ST7789). Support for those boards is on the way. In the meantime, you can build the firmware yourself with <code>SCREEN_TYPE 2</code> from the source code on GitHub.</p></details>
-    <details><summary>My phone joined HR4NT-Display-Setup but nothing opened</summary><p>Most phones open the setup page by themselves, but many don't. Stay connected to HR4NT-Display-Setup (choose <b>Stay connected</b> or <b>Keep</b> if your phone warns about no internet), then open your browser and go to <b>192.168.4.1</b>. You can also scan the second QR code on the display.</p></details>
-    <details><summary>My home network doesn't appear during Wi-Fi setup</summary><p>The display only sees 2.4 GHz networks. Many routers broadcast a 2.4 GHz network and a 5 GHz network with different names. Pick the 2.4 GHz one.</p></details>
-    <details><summary>The QR code page won't open on my phone</summary><p>Your phone has to be on the same Wi-Fi as the display. Turn off mobile data for a moment and try again. The first load can take a few seconds.</p></details>
-    <details><summary>How do I change my settings later?</summary><p>Touch and hold the screen for two seconds, then let go. The QR code comes back. Tap the screen to close it.</p></details>
-    <details><summary>How do updates work?</summary><p>Your display checks for a new version once a day and installs it over Wi-Fi. If a new version ever fails to start, the display goes back to the previous one by itself. You can turn automatic updates off on the settings page.</p></details>
+    <p class="lead">Almost every problem is one of these.</p>
+    <details><summary>The list in step 2 is empty</summary><p>First, try a different USB cable. Many cables only charge. If that doesn't help and you're on Windows, your computer needs a small free driver. Search for <b>CH340 driver WCH</b>, download it from the WCH website, install it, unplug the display, plug it back in, and click the orange button again.</p></details>
+    <details><summary>It says "Failed to open serial port"</summary><p>Another program or browser tab is already talking to the display. Close other tabs and programs that might use it, unplug the display, plug it back in, and press F5 to reload this page.</p></details>
+    <details><summary>It can't connect when I click Install</summary><p>Hold the <b>BOOT</b> button on the back of the display, click Install, and let go when the progress bar starts moving.</p></details>
+    <details><summary>My phone joined HR4NT-Display-Setup but nothing opened</summary><p>That's common. Stay connected to HR4NT-Display-Setup, open your phone's web browser, and type <b>192.168.4.1</b> where you'd normally type a website. Or scan the second code on the display.</p></details>
+    <details><summary>My home Wi-Fi isn't in the list</summary><p>The display only sees regular (2.4 GHz) Wi-Fi, not "5G" Wi-Fi. If your router shows two names, pick the one without "5G." Also make sure the display isn't too far from your router.</p></details>
+    <details><summary>The page from the "ALMOST DONE" code won't load</summary><p>Your phone is probably on a different Wi-Fi than the display. Open your phone's Wi-Fi settings, switch to the network you picked in step 6, turn off mobile data for a moment, and scan the code again. The first load can take up to 30 seconds.</p></details>
+    <details><summary>I typed the wrong Wi-Fi password, or I changed my Wi-Fi</summary><p>Press and hold the <b>BOOT</b> button on the back of the display for five seconds. It forgets the old Wi-Fi and shows the WI-FI SETUP screen again.</p></details>
   </div>
 </section>
 
