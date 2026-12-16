@@ -51,11 +51,11 @@
 #include "astro.h"
 #include "landmask.h"
 #include "logo_jpg.h"
-#include "rootcas.h"
+#include "cabundle.h"   // every trusted root, so GitHub certificate changes never break updates
 #include "types.h"
 #include "prop.h"
 
-static const char* FW_VERSION = "2.0.1";
+static const char* FW_VERSION = "2.0.2";
 static const char* SETUP_AP   = "HR4NT-Display-Setup";
 static const char* MDNS_NAME  = "hamdisplay";
 
@@ -991,7 +991,7 @@ void setUpdNote(const String& n) { lock(); updNote = n; unlock(); }
 
 bool checkLatestVersion() {
   WiFiClientSecure client;
-  client.setCACert(GITHUB_ROOT_CAS);
+  client.setCACertBundle(CA_BUNDLE, sizeof(CA_BUNDLE));
   client.setTimeout(15);
   HTTPClient http;
   http.setTimeout(15000);
@@ -1004,7 +1004,12 @@ bool checkLatestVersion() {
   v.trim();
   bool ok = v.length() >= 5 && v.length() <= 12 && isdigit(v[0]);
   for (size_t i = 0; ok && i < v.length(); i++) ok = isdigit(v[i]) || v[i] == '.';
-  if (!ok) { setUpdNote(code == 200 ? "Update check failed (bad version file)" : "Update check failed (" + String(code) + ")"); return false; }
+  if (!ok) {
+    String why = code == 200 ? String("bad version file") : String(code);
+    if (code < 0) { char e[80] = ""; client.lastError(e, sizeof(e)); if (e[0]) why += String(": ") + e; }
+    setUpdNote("Update check failed (" + why + "). Trying again in a few minutes.");
+    return false;
+  }
   time_t now = time(nullptr); struct tm t; localtime_r(&now, &t);
   char when[24]; strftime(when, sizeof(when), "%b %d %H:%M", &t);
   lock();
@@ -1023,7 +1028,7 @@ void installUpdate() {
   if (canvasOk) { canvasOk = false; lcd.deleteSprite(); }   // free ~77 KB for the download
   dxClient.stop();                    // free memory for the download
   WiFiClientSecure client;
-  client.setCACert(GITHUB_ROOT_CAS);
+  client.setCACertBundle(CA_BUNDLE, sizeof(CA_BUNDLE));
   client.setTimeout(30);
   httpUpdate.rebootOnUpdate(false);
   httpUpdate.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
@@ -1049,7 +1054,7 @@ void serviceUpdates(uint32_t now) {
   bool wantInstall = updInstallRequested;
   updCheckRequested = updInstallRequested = false;
   nextCheck = now + 3000000UL + esp_random() % 1200000UL;    // 50 to 70 minutes
-  if (!checkLatestVersion()) return;
+  if (!checkLatestVersion()) { nextCheck = now + 240000UL + esp_random() % 120000UL; return; }   // retry in 4-6 minutes
   lock(); String latest = updLatest; unlock();
   if (isNewer(latest, FW_VERSION) && (wantInstall || autoUpdate)) installUpdate();
 }
