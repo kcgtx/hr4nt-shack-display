@@ -27,6 +27,7 @@
   h2 { font-size:30px; margin:0 0 8px; color:var(--navy); text-align:center; }
   .lead { text-align:center; color:var(--muted); font-size:18px; margin:0 auto 34px; max-width:720px; }
   .grid { display:grid; grid-template-columns:repeat(3, 1fr); gap:20px; }
+  .grid.two { grid-template-columns:repeat(2, 1fr); max-width:820px; margin:0 auto; }
   .card { background:#fff; border:1px solid var(--line); border-radius:14px; padding:22px; }
   .card h3 { margin:0 0 6px; font-size:18px; color:var(--navy); text-align:center; }
   .card p { margin:0; color:var(--muted); font-size:15px; }
@@ -121,10 +122,11 @@
   <div class="wrap">
     <h2>Using your display</h2>
     <p class="lead">Everything works by touching the screen.</p>
-    <div class="grid">
+    <div class="grid two">
       <div class="card"><h3>Next page</h3><p>Tap the screen, or swipe left, to go to the next page. There are nine.</p></div>
       <div class="card"><h3>Back a page</h3><p>Swipe right. After three minutes without a touch, the display goes back to page 1 by itself.</p></div>
-      <div class="card"><h3>Change your settings</h3><p>Press and hold anywhere on the screen for two seconds, then let go. The settings code appears. Scan it with your phone. Tap the screen to close it.</p></div>
+      <div class="card"><h3>Change your settings</h3><p>Hold your finger still on the screen for about two seconds. The settings code appears. Scan it with your phone. Tap the screen to close it.</p></div>
+      <div class="card"><h3>Colors and brightness</h3><p>On the settings page, pick Classic blue, Gold and crimson, or Night red. You can also have the screen dim itself when the room goes dark: tap <b>Lights are ON now</b>, turn the lights off, then tap <b>Lights are OFF now</b>.</p></div>
     </div>
   </div>
 </section>
@@ -134,7 +136,7 @@
     <h2>What your display shows</h2>
     <p class="lead">Nine pages of live information, updated around the clock.</p>
     <div class="grid">
-      <div class="card"><h3>Clocks and band conditions</h3><p>Your local time and UTC, plus how each band from 80 to 10 meters is doing, day and night.</p></div>
+      <div class="card"><h3>Clocks and band conditions</h3><p>Your local time and UTC, easy-to-read gauges for solar flux and the K index, and how each band from 80 to 10 meters is doing, day and night.</p></div>
       <div class="card"><h3>Space weather</h3><p>The official NOAA alerts for solar storms that can wipe out the bands, plus a six-hour solar X-ray graph.</p></div>
       <div class="card"><h3>Gray line map</h3><p>A world map showing where it's day and night, with your station marked. The edge between them is often great for DX.</p></div>
       <div class="card"><h3>POTA spots</h3><p>Who's on the air from a park right now. Tap the buttons to show only one band, or only SSB, CW, or digital.</p></div>
