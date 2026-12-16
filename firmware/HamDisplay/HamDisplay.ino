@@ -1,5 +1,5 @@
 /*
-  HR4NT Shack Display  v1.3.0
+  HR4NT Shack Display  v1.4.0
   Board: ESP32-2432S028R "Cheap Yellow Display" (CYD), 2.8" 320x240, resistive touch
 
   Pages (tap the screen = next page, swipe left/right = next/previous):
@@ -38,6 +38,8 @@
 #include <WiFiManager.h>
 #include <WebServer.h>
 #include <ESPmDNS.h>
+#include <HTTPUpdate.h>
+#include <esp_ota_ops.h>
 #include <Preferences.h>
 #include <ArduinoJson.h>
 #include <Sgp4.h>
@@ -49,8 +51,9 @@
 #include "astro.h"
 #include "landmask.h"
 #include "logo_jpg.h"
+#include "rootcas.h"
 
-static const char* FW_VERSION = "1.3.0";
+static const char* FW_VERSION = "1.4.0";
 static const char* SETUP_AP   = "HR4NT-Display-Setup";
 static const char* MDNS_NAME  = "hamdisplay";
 
@@ -814,6 +817,103 @@ void serviceCluster() {
 }
 
 // ---- background task ----
+
+// =================================================================
+//                     UPDATES OVER WI-FI (GitHub)
+// Every release publishes version.txt and HR4NT-ShackDisplay-update.bin.
+// =================================================================
+
+static const char* UPDATE_BASE = "https://github.com/kcgtx/hr4nt-shack-display/releases/latest/download/";
+static const char* UPDATE_BIN  = "HR4NT-ShackDisplay-update.bin";
+
+enum UpdState : uint8_t { UPD_IDLE, UPD_RUNNING, UPD_DONE };
+volatile UpdState updState = UPD_IDLE;
+volatile int  updPct = 0;
+volatile bool updCheckRequested = false, updInstallRequested = false;
+bool   autoUpdate = true;
+String updLatest = "";       // newest version on GitHub ("" until checked)
+String updNote   = "";       // last result, shown on the settings page
+
+// keep the new firmware only once it has run for a minute; a crash before that rolls back
+extern "C" bool verifyRollbackLater() { return true; }
+void confirmFirmwareIfStable() {
+  static bool done = false;
+  if (done || millis() < 60000) return;
+  esp_ota_mark_app_valid_cancel_rollback();
+  done = true;
+}
+
+void parseVer(const String& v, int out[3]) {
+  out[0] = out[1] = out[2] = 0;
+  sscanf(v.c_str(), "%d.%d.%d", &out[0], &out[1], &out[2]);
+}
+bool isNewer(const String& a, const String& b) {      // a newer than b?
+  int x[3], y[3]; parseVer(a, x); parseVer(b, y);
+  for (int i = 0; i < 3; i++) if (x[i] != y[i]) return x[i] > y[i];
+  return false;
+}
+void setUpdNote(const String& n) { lock(); updNote = n; unlock(); }
+
+bool checkLatestVersion() {
+  WiFiClientSecure client;
+  client.setCACert(GITHUB_ROOT_CAS);
+  client.setTimeout(15);
+  HTTPClient http;
+  http.setTimeout(15000);
+  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  if (!http.begin(client, String(UPDATE_BASE) + "version.txt")) { setUpdNote("Update check failed"); return false; }
+  http.setUserAgent(String("HR4NT-ShackDisplay/") + FW_VERSION);
+  int code = http.GET();
+  String v = code == 200 ? http.getString() : String("");
+  http.end();
+  v.trim();
+  bool ok = v.length() >= 5 && v.length() <= 12 && isdigit(v[0]);
+  for (size_t i = 0; ok && i < v.length(); i++) ok = isdigit(v[i]) || v[i] == '.';
+  if (!ok) { setUpdNote(code == 200 ? "Update check failed (bad version file)" : "Update check failed (" + String(code) + ")"); return false; }
+  time_t now = time(nullptr); struct tm t; localtime_r(&now, &t);
+  char when[24]; strftime(when, sizeof(when), "%b %d %H:%M", &t);
+  lock();
+  updLatest = v;
+  updNote = String("Checked ") + when + (isNewer(v, FW_VERSION) ? " - update available" : " - you're up to date");
+  unlock();
+  return true;
+}
+
+void installUpdate() {
+  updPct = 0;
+  updState = UPD_RUNNING;
+  dxClient.stop();                    // free memory for the download
+  WiFiClientSecure client;
+  client.setCACert(GITHUB_ROOT_CAS);
+  client.setTimeout(30);
+  httpUpdate.rebootOnUpdate(false);
+  httpUpdate.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  httpUpdate.onProgress([](int cur, int total) { if (total > 0) updPct = (int)((int64_t)cur * 100 / total); });
+  t_httpUpdate_return r = httpUpdate.update(client, String(UPDATE_BASE) + UPDATE_BIN);
+  if (r == HTTP_UPDATE_OK) {
+    updState = UPD_DONE;
+    vTaskDelay(pdMS_TO_TICKS(2500));
+    ESP.restart();
+  }
+  setUpdNote("Update failed: " + httpUpdate.getLastErrorString());
+  updState = UPD_IDLE;
+  bump(page);
+}
+
+void serviceUpdates(uint32_t now) {
+  static uint32_t tCheck = 0;
+  static bool checkedOnce = false;
+  const uint32_t DAY = 24UL * 3600UL * 1000UL;
+  bool due = (!checkedOnce && now > 120000UL) || (checkedOnce && now - tCheck > DAY);
+  if (!due && !updCheckRequested && !updInstallRequested) return;
+  bool wantInstall = updInstallRequested;
+  updCheckRequested = updInstallRequested = false;
+  tCheck = now; checkedOnce = true;
+  if (!checkLatestVersion()) return;
+  lock(); String latest = updLatest; unlock();
+  if (isNewer(latest, FW_VERSION) && (wantInstall || autoUpdate)) installUpdate();
+}
+
 void fetchTask(void*) {
   uint32_t tHam = 0, tScale = 0, tXray = 0, tPota = 0, tWx = 0, tTle = 0, tPass = 0, tIss = 0, tAstro = 0, tWifi = 0;
   bool first = true;
@@ -839,6 +939,7 @@ void fetchTask(void*) {
     }
     first = false;
     serviceCluster();
+    serviceUpdates(millis());
     vTaskDelay(pdMS_TO_TICKS(50));
   }
 }
@@ -1577,6 +1678,7 @@ void loadSettings() {
   String c = prefs.getString("call", ""), g = prefs.getString("grid", ""), pl = prefs.getString("place", "");
   tzIndex = prefs.getInt("tz", -1);
   metric = prefs.getBool("metric", false);
+  autoUpdate = prefs.getBool("autoupd", true);
   double la, lo;
   configured = validCall(c) && gridToLatLon(g.c_str(), la, lo) && tzIndex >= 0 && tzIndex < NUM_TZ;
   if (!configured) return;
@@ -1636,7 +1738,19 @@ void sendSettingsPage(const String& err, const String& call, const String& grid,
   h += F("'><div class='hint'>Shown above the local time. Up to 12 letters.</div><label>Weather units</label><div class='row'>");
   h += String("<label><input type='radio' name='units' value='us'") + (met ? "" : " checked") + "> &deg;F, mph, inches</label>";
   h += String("<label><input type='radio' name='units' value='metric'") + (met ? " checked" : "") + "> &deg;C, km/h, hPa</label>";
-  h += F("</div><button type='submit'>Save and restart</button></form>");
+  h += F("</div><label>Updates</label><div class='row'><label><input type='checkbox' name='autoupd' value='1'");
+  if (autoUpdate) h += F(" checked");
+  h += F("> Install new versions automatically</label></div><button type='submit'>Save and restart</button></form>");
+  lock(); String latest = updLatest, note = updNote; unlock();
+  h += F("<div class='card'><label style='margin-top:0'>Firmware</label>");
+  h += "<div>Installed: <b>" + String(FW_VERSION) + "</b>" + (latest.length() ? "<br>Newest: <b>" + htmlEsc(latest) + "</b>" : String("")) + "</div>";
+  if (note.length()) h += "<div class='hint'>" + htmlEsc(note) + "</div>";
+  if (server.hasArg("checking")) h += F("<div class='hint'>Checking now. Refresh this page in a few seconds.</div>");
+  if (updState == UPD_RUNNING || server.hasArg("installing")) h += F("<div class='hint'><b>Installing. Watch the display; it restarts when done.</b></div>");
+  h += F("<form method='post' action='/checkupdate'><button type='submit' style='background:#0b3d6e'>Check for updates</button></form>");
+  if (latest.length() && isNewer(latest, FW_VERSION) && updState != UPD_RUNNING)
+    h += "<form method='post' action='/installupdate'><button type='submit'>Install " + htmlEsc(latest) + " now</button></form>";
+  h += F("</div>");
   h += "<footer>Firmware " + String(FW_VERSION) + " &middot; hamradiofornontechies.com</footer></main></body></html>";
   server.send(200, "text/html", h);
 }
@@ -1663,10 +1777,12 @@ void handleSave() {
   prefs.putString("place", place.substring(0, 12));
   prefs.putInt("tz", tz);
   prefs.putBool("metric", met);
+  prefs.putBool("autoupd", server.hasArg("autoupd"));
   String h = FPSTR(PAGE_HEAD);
   h += "<div class='card ok'><b>Saved.</b> The display is restarting with your settings for " + htmlEsc(call) +
        ". You can close this page.</div></main></body></html>";
   server.send(200, "text/html", h);
+  esp_ota_mark_app_valid_cancel_rollback();   // the owner is using it, so this version works
   delay(1500);
   ESP.restart();
 }
@@ -1675,8 +1791,40 @@ void startWebServer() {
   if (MDNS.begin(MDNS_NAME)) MDNS.addService("http", "tcp", 80);
   server.on("/", HTTP_GET, handleRoot);
   server.on("/save", HTTP_POST, handleSave);
+  server.on("/checkupdate", HTTP_POST, []() {
+    updCheckRequested = true;
+    server.sendHeader("Location", "/?checking=1"); server.send(303, "text/plain", "");
+  });
+  server.on("/installupdate", HTTP_POST, []() {
+    updInstallRequested = true;
+    server.sendHeader("Location", "/?installing=1"); server.send(303, "text/plain", "");
+  });
   server.onNotFound([]() { server.sendHeader("Location", "/"); server.send(302, "text/plain", ""); });
   server.begin();
+}
+
+
+int updShown = -1;
+void drawUpdateScreen() {
+  int& shown = updShown;
+  int pct = updPct;
+  if (shown < 0) {
+    lcd.fillScreen(C_BG);
+    lcd.fillRect(0, 0, 320, 22, C_HEADER);
+    setFont(&fonts::Font2, C_WHITE, C_HEADER, D_ML);
+    lcd.drawString("UPDATING", 6, 11);
+    setFont(&fonts::Font4, C_WHITE, C_BG, D_MC);
+    lcd.drawString("Installing update", 160, 80);
+    setFont(&fonts::Font2, C_ORANGE, C_BG, D_MC);
+    lcd.drawString("Please don't unplug the display", 160, 180);
+    lcd.drawRect(30, 115, 260, 24, C_GREY);
+  }
+  if (pct == shown) return;
+  shown = pct;
+  lcd.fillRect(32, 117, 256 * pct / 100, 20, C_CYAN);
+  lcd.fillRect(120, 146, 80, 18, C_BG);
+  setFont(&fonts::Font2, C_WHITE, C_BG, D_MC);
+  lcd.drawString(updState == UPD_DONE ? String("Done - restarting") : String(pct) + "%", 160, 155);
 }
 
 // QR code and address for the settings page
@@ -1844,7 +1992,7 @@ void setup() {
   startWebServer();
   if (!configured) {                 // first run: wait here until the owner saves settings
     drawSettingsScreen(true);
-    for (;;) { server.handleClient(); checkButton(); delay(5); }
+    for (;;) { server.handleClient(); checkButton(); confirmFirmwareIfStable(); delay(5); }
   }
 
   configTzTime(TZS[tzIndex].posix, "pool.ntp.org", "time.nist.gov");
@@ -1863,6 +2011,10 @@ void setup() {
 
 void loop() {
   server.handleClient();
+  confirmFirmwareIfStable();
+  static bool wasUpdating = false;
+  if (updState != UPD_IDLE) { wasUpdating = true; drawUpdateScreen(); delay(50); return; }
+  if (wasUpdating) { wasUpdating = false; updShown = -1; settingsShown = false; fullRedraw(); }
   checkButton();
   checkTouch();
 

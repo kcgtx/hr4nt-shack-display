@@ -12,6 +12,19 @@ A touchscreen ham radio shack display for the ESP32-2432S028R "Cheap Yellow Disp
 
 To change settings later, touch and hold the screen for 2 seconds, then let go. The QR code comes back. Tap the screen to close it.
 
+## Updates
+
+The display checks GitHub for a new version 2 minutes after it starts and then once a day. With **Install new versions automatically** on (the default), it downloads and installs the update by itself. You can also check and install from the settings page. Downloads are verified over HTTPS. If a new version fails to start and run for a minute, the display goes back to the previous version on its own.
+
+## Making a release
+
+Each GitHub release must include these two files, with exactly these names:
+
+- `version.txt`: the version number only, for example `1.4.1`
+- `HR4NT-ShackDisplay-update.bin`: the app image from the build
+
+Also attach `HR4NT-ShackDisplay-<version>-full.bin` for first-time installs. `scripts/build-release.sh` builds all three into `dist/`.
+
 ## What it shows
 
 Nine touch pages. Tap or swipe left for the next page, swipe right for the previous one. After 3 minutes idle the display returns to page 1.
@@ -48,10 +61,10 @@ Arduino IDE or arduino-cli, with:
 | ArduinoJson | 7.2.1 |
 | Sgp4 (Hopperpop) | latest |
 
-Board: **ESP32 Dev Module**. Partition scheme: **Huge APP (3MB No OTA/1MB SPIFFS)**.
+Board: **ESP32 Dev Module**. Partition scheme: **Minimal SPIFFS (1.9MB APP with OTA/190KB SPIFFS)**. Updates over Wi-Fi need this layout.
 
 ```
-arduino-cli compile --fqbn esp32:esp32:esp32:PartitionScheme=huge_app firmware/HamDisplay
+arduino-cli compile --fqbn esp32:esp32:esp32:PartitionScheme=min_spiffs firmware/HamDisplay
 ```
 
 ## Data sources
