@@ -1,5 +1,5 @@
 /*
-  HR4NT Shack Display  v1.4.0
+  HR4NT Shack Display  v1.4.1
   Board: ESP32-2432S028R "Cheap Yellow Display" (CYD), 2.8" 320x240, resistive touch
 
   Pages (tap the screen = next page, swipe left/right = next/previous):
@@ -53,7 +53,7 @@
 #include "logo_jpg.h"
 #include "rootcas.h"
 
-static const char* FW_VERSION = "1.4.0";
+static const char* FW_VERSION = "1.4.1";
 static const char* SETUP_AP   = "HR4NT-Display-Setup";
 static const char* MDNS_NAME  = "hamdisplay";
 
@@ -1940,7 +1940,9 @@ void drawBoot(const String& status) {
   lcd.drawString(String(configured ? CALLSIGN : "HR4NT") + "  " + bootNote, 160, 233);
 }
 
+bool portalRan = false;
 void onPortalStart(WiFiManager*) {
+  portalRan = true;
   drawMessage("Wi-Fi setup: on your phone, join", SETUP_AP, "then pick your home network");
 }
 
@@ -1988,6 +1990,12 @@ void setup() {
   wm.setConfigPortalTimeout(0);
   wm.setTitle("HR4NT Shack Display");
   if (!wm.autoConnect(SETUP_AP)) ESP.restart();
+  if (portalRan) {                   // start clean after Wi-Fi setup so the settings page answers right away
+    drawMessage("Wi-Fi saved", "Restarting...", "");
+    esp_ota_mark_app_valid_cancel_rollback();
+    delay(1500);
+    ESP.restart();
+  }
 
   startWebServer();
   if (!configured) {                 // first run: wait here until the owner saves settings

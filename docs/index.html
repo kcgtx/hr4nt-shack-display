@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install the HR4NT Shack Display | Free Ham Radio Clock for the ESP32 Cheap Yellow Display</title>
+<meta name="description" content="Turn a $15 ESP32 Cheap Yellow Display into a ham radio shack clock with solar data, band conditions, POTA spots, DX cluster, satellites, and a gray line map. One-click install from your browser.">
+<script type="module" src="https://unpkg.com/esp-web-tools@10.5.2/dist/web/install-button.js?module"></script>
+<style>
+  :root { --navy:#0b3d6e; --navy2:#0e4f8c; --orange:#e8731a; --ink:#1b2533; --muted:#5a6779; --line:#dde4ee; --bg:#f5f8fc; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system, "Segoe UI", Roboto, Arial, sans-serif; color:var(--ink); background:#fff; line-height:1.6; }
+  a { color:var(--navy2); }
+  .wrap { max-width:1100px; margin:0 auto; padding:0 24px; }
+  header.hero { background:linear-gradient(135deg, var(--navy), var(--navy2)); color:#fff; padding:56px 0 64px; }
+  .hero .wrap { display:flex; gap:48px; align-items:center; }
+  .hero img { width:200px; height:200px; border-radius:50%; background:#000; flex:none; box-shadow:0 8px 30px rgba(0,0,0,.35); }
+  .hero h1 { font-size:40px; line-height:1.15; margin:0 0 14px; }
+  .hero p { font-size:19px; margin:0 0 26px; color:#e6eef8; max-width:620px; }
+  .install-box { background:#fff; color:var(--ink); border-radius:14px; padding:22px 24px; box-shadow:0 6px 24px rgba(0,0,0,.18); max-width:560px; }
+  .install-box p { color:var(--muted); font-size:15px; margin:12px 0 0; }
+  esp-web-install-button button[slot="activate"] { font-size:20px; font-weight:700; padding:16px 34px; border:0; border-radius:10px; background:var(--orange); color:#fff; cursor:pointer; }
+  esp-web-install-button button[slot="activate"]:hover { background:#cf6312; }
+  .warn { background:#fff4e5; color:#8a4a00; border-radius:10px; padding:14px 16px; font-size:15px; }
+  section { padding:56px 0; }
+  section.alt { background:var(--bg); }
+  h2 { font-size:30px; margin:0 0 8px; color:var(--navy); text-align:center; }
+  .lead { text-align:center; color:var(--muted); font-size:18px; margin:0 auto 34px; max-width:720px; }
+  .grid { display:grid; grid-template-columns:repeat(3, 1fr); gap:20px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:14px; padding:22px; }
+  .card h3 { margin:0 0 6px; font-size:18px; color:var(--navy); text-align:center; }
+  .card p { margin:0; color:var(--muted); font-size:15px; }
+  .num { display:flex; align-items:center; justify-content:center; width:40px; height:40px; border-radius:50%; background:var(--orange); color:#fff; font-weight:700; font-size:19px; margin:0 auto 12px; }
+  .steps .card { text-align:center; }
+  details { background:#fff; border:1px solid var(--line); border-radius:12px; padding:16px 20px; margin:0 auto 12px; max-width:820px; }
+  summary { font-weight:700; cursor:pointer; color:var(--navy); }
+  details p { color:var(--muted); margin:10px 0 0; }
+  code { background:#eef2f7; padding:2px 6px; border-radius:5px; }
+  footer { background:var(--navy); color:#cfdcec; text-align:center; padding:28px 0; font-size:15px; }
+  footer a { color:#fff; }
+  @media (max-width:860px) {
+    .hero .wrap { flex-direction:column; text-align:center; gap:28px; }
+    .hero p, .install-box { margin-left:auto; margin-right:auto; }
+    .hero h1 { font-size:32px; }
+    .grid { grid-template-columns:1fr; }
+  }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <img src="logo.jpg" alt="Ham Radio for Non-Techies emblem">
+    <div>
+      <h1>Your ham shack clock, installed in one click</h1>
+      <p>Turn a $15 ESP32 Cheap Yellow Display into a touchscreen station display with solar data, band conditions, POTA spots, DX cluster, satellite passes, and a live gray line map. No software to install and nothing to code.</p>
+      <div class="install-box">
+        <esp-web-install-button manifest="manifest.json">
+          <button slot="activate">Install on my display</button>
+          <div slot="unsupported" class="warn">Your browser can't install to USB devices. Open this page in <b>Google Chrome</b> or <b>Microsoft Edge</b> on a Windows, Mac, or Linux computer. Phones and tablets won't work for this step.</div>
+          <div slot="not-allowed" class="warn">This page has to be opened over a secure (https) connection to install.</div>
+        </esp-web-install-button>
+        <p>Plug your display into this computer with a USB data cable first, then click the button and pick its port from the list.</p>
+      </div>
+    </div>
+  </div>
+</header>
+
+<section>
+  <div class="wrap">
+    <h2>What you need</h2>
+    <p class="lead">You probably have everything except the display, and that costs about the same as a pizza.</p>
+    <div class="grid">
+      <div class="card"><h3>The display</h3><p>An <b>ESP32-2432S028R</b>, often sold as the "Cheap Yellow Display." It must say 2432S028<b>R</b>. The R means resistive touch, and other models won't work.</p></div>
+      <div class="card"><h3>A USB data cable</h3><p>Micro USB on most boards, USB-C on some. A charge-only cable powers the display, but your computer won't see it. If no port shows up, try another cable.</p></div>
+      <div class="card"><h3>Chrome or Edge</h3><p>On a Windows, Mac, or Linux computer. You only need the computer for the first install. After that, updates arrive over Wi-Fi.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="alt steps">
+  <div class="wrap">
+    <h2>Up and running in about five minutes</h2>
+    <p class="lead">After the install finishes, unplug the display from the computer and power it from any USB charger.</p>
+    <div class="grid">
+      <div class="card"><div class="num">1</div><h3>Install</h3><p>Click <b>Install on my display</b>, choose the port, and confirm. It takes about a minute. If it can't connect, hold the <b>BOOT</b> button on the back while you click Install.</p></div>
+      <div class="card"><div class="num">2</div><h3>Connect to Wi-Fi</h3><p>On your phone, join the network <b>HR4NT-Display-Setup</b>, then pick your home Wi-Fi and enter its password. Use a 2.4 GHz network.</p></div>
+      <div class="card"><div class="num">3</div><h3>Enter your station</h3><p>Scan the QR code on the display with your phone camera. Enter your callsign, grid square, and time zone, then tap <b>Save and restart</b>.</p></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>What your display shows</h2>
+    <p class="lead">Nine touch pages. Swipe left or tap for the next page, and swipe right to go back.</p>
+    <div class="grid">
+      <div class="card"><h3>Clocks and band conditions</h3><p>UTC and local time, solar flux, sunspots, A and K index, X-ray class, and day and night conditions from 80 to 10 meters.</p></div>
+      <div class="card"><h3>Space weather</h3><p>NOAA radio blackout, solar radiation, and geomagnetic storm scales, plus Bz and a six-hour X-ray graph.</p></div>
+      <div class="card"><h3>Gray line map</h3><p>The day and night line across a world map, with your station marked from your grid square.</p></div>
+      <div class="card"><h3>POTA spots</h3><p>Live Parks on the Air activators. Filter by band and by SSB, CW, or data, and scroll the list.</p></div>
+      <div class="card"><h3>DX cluster</h3><p>Live DX spots, logged in with your own callsign.</p></div>
+      <div class="card"><h3>Satellites</h3><p>Where the ISS is right now, and the next passes over you for ISS, SO-50, RS-44, AO-7, and IO-117.</p></div>
+      <div class="card"><h3>VHF conditions</h3><p>Aurora, E-skip, and VHF band reports.</p></div>
+      <div class="card"><h3>Sun and moon</h3><p>Rise and set times and where each is in your sky right now.</p></div>
+      <div class="card"><h3>Local weather</h3><p>Current conditions and a four-day forecast for your grid square.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="alt">
+  <div class="wrap">
+    <h2>If something goes wrong</h2>
+    <p class="lead">Most problems come down to the cable, the browser, or the Wi-Fi band.</p>
+    <details><summary>No port shows up in the list</summary><p>Try a different USB cable, since many cables only carry power. On Windows, you may need the <b>CH340</b> USB driver, which you can get from the chip maker WCH. Install it, unplug the display, plug it back in, and try again.</p></details>
+    <details><summary>The install starts but fails to connect</summary><p>Hold the <b>BOOT</b> button on the back of the display, click Install, and let go once the progress bar starts. Close any other program or browser tab that might be using the port.</p></details>
+    <details><summary>The screen stays white after installing</summary><p>A few boards use a different screen chip (ST7789). Support for those boards is on the way. In the meantime, you can build the firmware yourself with <code>SCREEN_TYPE 2</code> from the source code on GitHub.</p></details>
+    <details><summary>My home network doesn't appear during Wi-Fi setup</summary><p>The display only sees 2.4 GHz networks. Many routers broadcast a 2.4 GHz network and a 5 GHz network with different names. Pick the 2.4 GHz one.</p></details>
+    <details><summary>The QR code page won't open on my phone</summary><p>Your phone has to be on the same Wi-Fi as the display. Turn off mobile data for a moment and try again. The first load can take a few seconds.</p></details>
+    <details><summary>How do I change my settings later?</summary><p>Touch and hold the screen for two seconds, then let go. The QR code comes back. Tap the screen to close it.</p></details>
+    <details><summary>How do updates work?</summary><p>Your display checks for a new version once a day and installs it over Wi-Fi. If a new version ever fails to start, the display goes back to the previous one by itself. You can turn automatic updates off on the settings page.</p></details>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    A free project from <a href="https://hamradiofornontechies.com">Ham Radio for Non-Techies</a> &middot;
+    <a href="https://github.com/kcgtx/hr4nt-shack-display">Source code on GitHub</a> &middot; GPL-3.0
+  </div>
+</footer>
+
+</body>
+</html>

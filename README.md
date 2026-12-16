@@ -2,7 +2,7 @@
 
 A touchscreen ham radio shack display for the ESP32-2432S028R "Cheap Yellow Display," a board that costs about $15. A project of [Ham Radio for Non-Techies](https://hamradiofornontechies.com).
 
-> **Status:** early development. A one-click browser installer is coming next.
+**Install it from your browser:** https://kcgtx.github.io/hr4nt-shack-display/ (Chrome or Edge on a computer, display plugged in by USB).
 
 ## First-time setup
 
@@ -23,7 +23,7 @@ Each GitHub release must include these two files, with exactly these names:
 - `version.txt`: the version number only, for example `1.4.1`
 - `HR4NT-ShackDisplay-update.bin`: the app image from the build
 
-Also attach `HR4NT-ShackDisplay-<version>-full.bin` for first-time installs. `scripts/build-release.sh` builds all three into `dist/`.
+Also attach `HR4NT-ShackDisplay-<version>-full.bin` for first-time installs. `scripts/build-release.sh` builds all three into `dist/` and also refreshes the browser installer in `docs/` (commit those changes with the release).
 
 ## What it shows
 

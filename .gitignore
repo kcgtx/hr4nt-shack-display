@@ -12,3 +12,4 @@ Thumbs.db
 # Local secrets, never commit
 secrets.h
 dist/
+!docs/firmware/*.bin

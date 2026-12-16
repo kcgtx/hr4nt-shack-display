@@ -10,4 +10,8 @@ rm -rf build dist && mkdir -p dist
 cp build/HamDisplay.ino.bin dist/HR4NT-ShackDisplay-update.bin
 python3 -c "import sys;d=open('build/HamDisplay.ino.merged.bin','rb').read().rstrip(b'\xff');open('dist/HR4NT-ShackDisplay-$VER-full.bin','wb').write(d)"
 printf '%s\n' "$VER" > dist/version.txt
+# the browser installer page serves the full image from docs/
+mkdir -p docs/firmware
+cp "dist/HR4NT-ShackDisplay-$VER-full.bin" docs/firmware/HR4NT-ShackDisplay-full.bin
+python3 -c "import json;p='docs/manifest.json';m=json.load(open(p));m['version']='$VER';json.dump(m,open(p,'w'),indent=2);open(p,'a').write('\\n')"
 echo "Built $VER:"; ls -l dist
