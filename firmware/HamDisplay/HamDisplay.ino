@@ -1,0 +1,1677 @@
+/*
+  KI5NPL Ham Shack Display  v1.2.1
+  Board: ESP32-2432S028R "Cheap Yellow Display" (CYD), 2.8" 320x240, resistive touch
+
+  Pages (tap the screen = next page, swipe left/right = next/previous):
+    1  Shack        UTC + local clocks, SFI/SSN/A/K/X-ray, HF band conditions
+    2  Space wx     NOAA R/S/G scales, solar wind, Bz, protons, 6-hour X-ray graph
+    3  Gray line    world map with day, gray line and night, sun and moon spots
+    4  POTA         latest Parks on the Air activator spots
+    5  DX cluster   live DX spots (telnet cluster, logged in as the callsign)
+    6  VHF          aurora and E-skip conditions
+    7  Sun & moon   rise/set, civil twilight, moon phase, moon az/el for EME
+    8  Weather      current conditions and 4-day forecast
+    9  Satellites   ISS position now and next passes for amateur satellites
+  The display returns to page 1 after 3 minutes without a touch.
+
+  BOOT button (on the back):
+    short press  = cycle screen fixes (colors inverted / flipped upside down)
+    hold 5 sec   = forget Wi-Fi and restart into setup mode
+
+  Data: N0NBH hamqsl.com, NOAA SWPC, api.pota.app, VE7CC DX cluster,
+        Open-Meteo, CelesTrak.
+
+  Arduino IDE settings:
+    Board: "ESP32 Dev Module", Partition Scheme: "Huge APP (3MB No OTA/1MB SPIFFS)"
+  Libraries: LovyanGFX, WiFiManager (tzapu), ArduinoJson 7, Sgp4 (Hopperpop)
+*/
+
+// ---------------------------------------------------------------
+// SCREEN TYPE: 1 = ILI9341 (this board), 2 = ST7789
+#define SCREEN_TYPE 1
+// ---------------------------------------------------------------
+
+#include <Arduino.h>
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
+#include <WiFiManager.h>
+#include <Preferences.h>
+#include <ArduinoJson.h>
+#include <Sgp4.h>
+#include <time.h>
+#define LGFX_USE_V1
+#include <LovyanGFX.hpp>
+#include <esp_system.h>
+#define ASTRO_YIELD() vTaskDelay(1)   // let the other tasks breathe during long math
+#include "astro.h"
+#include "landmask.h"
+#include "logo_jpg.h"
+
+static const char* FW_VERSION = "1.2.1";
+static const char* CALLSIGN   = "KI5NPL";
+static const char* GRID       = "EL29fo";
+static const double SITE_LAT  = 29.6042;     // center of EL29fo
+static const double SITE_LON  = -95.5417;
+static const char* TZ_INFO    = "CST6CDT,M3.2.0,M11.1.0";   // US Central
+static const char* LOCAL_NAME = "HOUSTON";
+static const char* SETUP_AP   = "KI5NPL-Display-Setup";
+
+static const char* URL_HAMQSL  = "https://www.hamqsl.com/solarxml.php";
+static const char* URL_SCALES  = "https://services.swpc.noaa.gov/products/noaa-scales.json";
+static const char* URL_XRAY    = "https://services.swpc.noaa.gov/json/goes/primary/xrays-6-hour.json";
+static const char* URL_POTA    = "https://api.pota.app/spot/activator";
+static const char* URL_TLE     = "https://celestrak.org/NORAD/elements/gp.php?GROUP=amateur&FORMAT=tle";
+static const char* URL_WX      = "https://api.open-meteo.com/v1/forecast?latitude=29.604&longitude=-95.542"
+                                 "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,"
+                                 "wind_speed_10m,wind_direction_10m,pressure_msl"
+                                 "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
+                                 "&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=America%2FChicago&forecast_days=4";
+
+struct ClusterHost { const char* host; uint16_t port; };
+static const ClusterHost CLUSTERS[] = { {"dxc.ve7cc.net", 23}, {"dxc.nc7j.com", 7373} };
+
+static const int   NUM_SATS = 5;
+static const int   SAT_IDS[NUM_SATS]   = {25544, 27607, 44909, 7530, 53106};
+static const char* SAT_NAMES[NUM_SATS] = {"ISS", "SO-50", "RS-44", "AO-7", "IO-117"};
+
+static const uint32_t IDLE_RETURN_MS = 3UL * 60UL * 1000UL;
+static const int PIN_BOOT = 0;
+static const int PIN_LED_R = 4, PIN_LED_G = 16, PIN_LED_B = 17;
+
+enum Page { P_MAIN, P_SPACE, P_MAP, P_POTA, P_DX, P_VHF, P_SUNMOON, P_WX, P_SATS, NUM_PAGES };
+static const char* PAGE_TITLES[NUM_PAGES] = {
+  "HAM SHACK", "SPACE WEATHER", "GRAY LINE", "POTA SPOTS", "DX CLUSTER",
+  "VHF CONDITIONS", "SUN & MOON", "WEATHER", "SATELLITES"
+};
+
+// ---------------- display driver ----------------
+class LGFX : public lgfx::LGFX_Device {
+#if SCREEN_TYPE == 2
+  lgfx::Panel_ST7789 _panel;
+#else
+  lgfx::Panel_ILI9341 _panel;
+#endif
+  lgfx::Bus_SPI _bus;
+  lgfx::Light_PWM _light;
+  lgfx::Touch_XPT2046 _touch;
+public:
+  LGFX(void) {
+    {
+      auto cfg = _bus.config();
+      cfg.spi_host = SPI2_HOST;
+      cfg.spi_mode = 0;
+      cfg.freq_write = 40000000;
+      cfg.freq_read = 16000000;
+      cfg.spi_3wire = false;
+      cfg.use_lock = true;
+      cfg.dma_channel = SPI_DMA_CH_AUTO;
+      cfg.pin_sclk = 14;
+      cfg.pin_mosi = 13;
+      cfg.pin_miso = 12;
+      cfg.pin_dc = 2;
+      _bus.config(cfg);
+      _panel.setBus(&_bus);
+    }
+    {
+      auto cfg = _panel.config();
+      cfg.pin_cs = 15;
+      cfg.pin_rst = -1;
+      cfg.pin_busy = -1;
+      cfg.panel_width = 240;
+      cfg.panel_height = 320;
+      cfg.offset_x = 0;
+      cfg.offset_y = 0;
+      cfg.offset_rotation = 0;
+      cfg.dummy_read_pixel = 8;
+      cfg.dummy_read_bits = 1;
+      cfg.readable = true;
+      cfg.invert = false;
+      cfg.rgb_order = false;
+      cfg.dlen_16bit = false;
+      cfg.bus_shared = false;
+      _panel.config(cfg);
+    }
+    {
+      auto cfg = _light.config();
+      cfg.pin_bl = 21;
+      cfg.invert = false;
+      cfg.freq = 44100;
+      cfg.pwm_channel = 7;
+      _light.config(cfg);
+      _panel.setLight(&_light);
+    }
+    {
+      auto cfg = _touch.config();
+      cfg.x_min = 300;
+      cfg.x_max = 3900;
+      cfg.y_min = 3700;            // reversed: this panel's axis runs the other way
+      cfg.y_max = 200;
+      cfg.pin_int = -1;            // poll instead of using the IRQ line
+      cfg.bus_shared = false;
+      cfg.offset_rotation = 0;
+      cfg.spi_host = SPI3_HOST;    // touch has its own SPI pins on the CYD
+      cfg.freq = 1000000;
+      cfg.pin_sclk = 25;
+      cfg.pin_mosi = 32;
+      cfg.pin_miso = 39;
+      cfg.pin_cs = 33;
+      _touch.config(cfg);
+      _panel.setTouch(&_touch);
+    }
+    setPanel(&_panel);
+  }
+};
+
+LGFX lcd;
+LGFX_Sprite clockSpr(&lcd);
+Preferences prefs;
+SemaphoreHandle_t dataLock;
+
+// ---------------- colors (RGB565) ----------------
+constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) {
+  return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+}
+const uint16_t C_BG      = rgb(8, 10, 16);
+const uint16_t C_HEADER  = rgb(10, 74, 216);
+const uint16_t C_PANEL   = rgb(28, 30, 40);
+const uint16_t C_LINE    = rgb(60, 64, 80);
+const uint16_t C_WHITE   = 0xFFFF;
+const uint16_t C_GREY    = rgb(165, 165, 165);
+const uint16_t C_DIM     = rgb(100, 104, 116);
+const uint16_t C_GREEN   = rgb(52, 252, 52);
+const uint16_t C_YELLOW  = rgb(255, 224, 0);
+const uint16_t C_ORANGE  = rgb(255, 140, 0);
+const uint16_t C_RED     = rgb(255, 64, 64);
+const uint16_t C_CYAN    = rgb(90, 240, 255);
+
+// ---------------- shared data (guarded by dataLock) ----------------
+struct Solar {
+  bool   valid = false;
+  String sfi, ssn, aIdx, kIdx, xray, wind, geomag, noise, updated;
+  String bz, proton, electron, aurora, latdeg, muf;
+  String day[4], night[4];
+  String vhfAurora, esNA, esEU, esEU6, esEU4;
+} solar;
+
+struct Scales { bool valid = false; String r, s, g, rText, sText, gText; } scales;
+
+static const int XR_BUCKETS = 150;              // 6 hours, 144 s per bucket
+struct Xray { bool valid = false; float flux[XR_BUCKETS]; time_t start = 0; } xray;
+
+struct PotaSpot { char time[6]; char act[14]; char freq[9]; char mode[6]; char ref[11]; char loc[8]; char sortKey[20]; };
+static const int POTA_MAX = 60;
+struct Pota { bool valid = false; int n = 0; PotaSpot s[POTA_MAX]; } pota;
+
+struct DxSpot { char time[6]; char dx[13]; char freq[10]; char de[11]; char note[22]; };
+static const int DX_MAX = 9;
+struct Dx { int n = 0; DxSpot s[DX_MAX]; bool connected = false; String host; } dxc;
+
+struct Wx {
+  bool valid = false;
+  float temp = 0, feels = 0, hum = 0, wind = 0, press = 0;
+  int wdir = 0, code = 0;
+  int dCode[4]; float dMax[4], dMin[4]; int dPop[4]; int dWday[4];
+} wx;
+
+struct SatPass { bool has = false; time_t aos = 0, los = 0; float maxEl = 0, azAos = 0; };
+struct Sats {
+  bool tleOk = false; time_t tleAt = 0;
+  SatPass pass[NUM_SATS];
+  bool issOk = false; float issLat = 0, issLon = 0, issAlt = 0, issAz = 0, issEl = 0;
+} sats;
+
+struct Astro {
+  bool valid = false;
+  time_t sunRise, sunSet, sunNoon, civDawn, civDusk, moonRise, moonSet;
+  double sunAz, sunEl, moonAz, moonEl, moonDist, moonIllum, moonElong;
+} astroData;
+
+volatile uint32_t pageVersion[NUM_PAGES];   // bumped by the fetch task when data changes
+volatile bool lastHamqslOk = false;
+
+// ---------------- UI state (main core only) ----------------
+uint8_t  screenMode = 0;      // bit0 = invert colors, bit1 = rotate 180
+int      page = P_MAIN;
+int      drawnPage = -1;
+uint32_t drawnVersion = 0;
+uint32_t lastTouchMs = 0;
+uint32_t lastPeriodicDraw = 0;
+int      lastSec = -1, lastMin = -1;
+String   bootNote;
+
+// ---------------- helpers ----------------
+inline void lock()   { xSemaphoreTake(dataLock, portMAX_DELAY); }
+inline void unlock() { xSemaphoreGive(dataLock); }
+inline bool timeOk() { return time(nullptr) > 1700000000; }
+void bump(int p) { pageVersion[p] = pageVersion[p] + 1; }
+
+String tagValue(const String& xml, const char* tag) {
+  String open = String("<") + tag + ">";
+  String close = String("</") + tag + ">";
+  int a = xml.indexOf(open);
+  if (a < 0) return "";
+  a += open.length();
+  int b = xml.indexOf(close, a);
+  if (b < 0) return "";
+  String v = xml.substring(a, b);
+  v.trim();
+  return v;
+}
+
+String attrValue(const String& xml, const String& key) {   // text after an exact opening tag
+  int a = xml.indexOf(key);
+  if (a < 0) return "";
+  a += key.length();
+  int b = xml.indexOf('<', a);
+  if (b < 0) return "";
+  String v = xml.substring(a, b);
+  v.trim();
+  return v;
+}
+
+void copyStr(char* dst, size_t n, const char* src) {
+  if (!src) src = "";
+  strncpy(dst, src, n - 1);
+  dst[n - 1] = 0;
+}
+
+String fmtLocal(time_t t, bool withDay) {
+  if (!t) return "--:--";
+  struct tm tm;
+  localtime_r(&t, &tm);
+  char buf[16];
+  strftime(buf, sizeof(buf), withDay ? "%a %H:%M" : "%H:%M", &tm);
+  return buf;
+}
+
+uint16_t condColor(const String& c) {
+  if (c.equalsIgnoreCase("Good")) return C_GREEN;
+  if (c.equalsIgnoreCase("Fair")) return C_YELLOW;
+  if (c.equalsIgnoreCase("Poor")) return C_RED;
+  return C_GREY;
+}
+uint16_t kColor(const String& v) {
+  if (!v.length()) return C_GREY;
+  int k = v.toInt();
+  return k <= 3 ? C_GREEN : (k == 4 ? C_YELLOW : C_RED);
+}
+uint16_t aColor(const String& v) {
+  if (!v.length()) return C_GREY;
+  int a = v.toInt();
+  return a < 10 ? C_GREEN : (a < 30 ? C_YELLOW : C_RED);
+}
+uint16_t sfiColor(const String& v) {
+  if (!v.length()) return C_GREY;
+  int s = v.toInt();
+  return s >= 150 ? C_GREEN : (s >= 100 ? C_YELLOW : C_ORANGE);
+}
+uint16_t xrayColor(const String& v) {
+  if (!v.length()) return C_GREY;
+  char c = toupper(v.charAt(0));
+  return c == 'X' ? C_RED : (c == 'M' ? C_YELLOW : C_GREEN);
+}
+uint16_t scaleColor(const String& v) {
+  if (!v.length() || v == "null") return C_GREY;
+  int s = v.toInt();
+  return s == 0 ? C_GREEN : (s <= 2 ? C_YELLOW : C_RED);
+}
+uint16_t vhfColor(const String& v) {
+  if (!v.length()) return C_GREY;
+  String l = v; l.toLowerCase();
+  return l.indexOf("closed") >= 0 ? C_RED : C_GREEN;
+}
+
+const char* compass16(int deg) {
+  static const char* d[] = {"N","NNE","NE","ENE","E","ESE","SE","SSE","S","SSW","SW","WSW","W","WNW","NW","NNW"};
+  return d[((deg % 360) + 360 + 11) % 360 / 22 % 16];
+}
+
+const char* wmoText(int c) {
+  switch (c) {
+    case 0: return "Clear";
+    case 1: return "Mostly clear";
+    case 2: return "Partly cloudy";
+    case 3: return "Overcast";
+    case 45: case 48: return "Fog";
+    case 51: case 53: case 55: return "Drizzle";
+    case 56: case 57: return "Freezing drizzle";
+    case 61: return "Light rain";
+    case 63: return "Rain";
+    case 65: return "Heavy rain";
+    case 66: case 67: return "Freezing rain";
+    case 71: case 73: case 75: return "Snow";
+    case 77: return "Snow grains";
+    case 80: case 81: return "Showers";
+    case 82: return "Heavy showers";
+    case 85: case 86: return "Snow showers";
+    case 95: return "Thunderstorms";
+    case 96: case 99: return "T-storms, hail";
+  }
+  return "--";
+}
+const char* wmoShort(int c) {
+  if (c == 0 || c == 1) return "Sun";
+  if (c == 2) return "P.Cloudy";
+  if (c == 3) return "Cloudy";
+  if (c == 45 || c == 48) return "Fog";
+  if (c >= 51 && c <= 67) return "Rain";
+  if (c >= 71 && c <= 77) return "Snow";
+  if (c >= 80 && c <= 82) return "Showers";
+  if (c == 85 || c == 86) return "Snow";
+  if (c >= 95) return "T-storm";
+  return "--";
+}
+
+void ledsOff() {
+  pinMode(PIN_LED_R, OUTPUT); digitalWrite(PIN_LED_R, HIGH);   // active-low
+  pinMode(PIN_LED_G, OUTPUT); digitalWrite(PIN_LED_G, HIGH);
+  pinMode(PIN_LED_B, OUTPUT); digitalWrite(PIN_LED_B, HIGH);
+}
+
+void applyScreenMode() {
+  lcd.invertDisplay(screenMode & 1);
+  lcd.setRotation((screenMode & 2) ? 3 : 1);
+}
+
+// =================================================================
+//                         NETWORK FETCHES
+// (run in the background task on core 0; never touch the display)
+// =================================================================
+
+bool beginHttps(HTTPClient& http, WiFiClientSecure& client, const char* url) {
+  client.setInsecure();               // public read-only data feeds
+  client.setTimeout(15);
+  http.useHTTP10(true);               // no chunked encoding, so streams parse cleanly
+  http.setTimeout(15000);
+  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  if (!http.begin(client, url)) return false;
+  http.setUserAgent(String(CALLSIGN) + "-CYD-HamDisplay/" + FW_VERSION);
+  return true;
+}
+
+bool fetchHamqsl() {
+  WiFiClientSecure client; HTTPClient http;
+  if (!beginHttps(http, client, URL_HAMQSL)) return false;
+  if (http.GET() != 200) { http.end(); return false; }
+  String xml = http.getString();
+  http.end();
+  if (xml.indexOf("<solardata>") < 0) return false;
+
+  Solar s;
+  s.sfi = tagValue(xml, "solarflux");
+  s.ssn = tagValue(xml, "sunspots");
+  s.aIdx = tagValue(xml, "aindex");
+  s.kIdx = tagValue(xml, "kindex");
+  s.xray = tagValue(xml, "xray");
+  s.wind = tagValue(xml, "solarwind");
+  s.geomag = tagValue(xml, "geomagfield");
+  s.noise = tagValue(xml, "signalnoise");
+  s.updated = tagValue(xml, "updated");
+  s.bz = tagValue(xml, "magneticfield");
+  s.proton = tagValue(xml, "protonflux");
+  s.electron = tagValue(xml, "electonflux");     // (sic) spelled this way in the feed
+  s.aurora = tagValue(xml, "aurora");
+  s.latdeg = tagValue(xml, "latdegree");
+  s.muf = tagValue(xml, "muf");
+  static const char* BANDS[4] = {"80m-40m", "30m-20m", "17m-15m", "12m-10m"};
+  for (int i = 0; i < 4; i++) {
+    s.day[i] = attrValue(xml, String("name=\"") + BANDS[i] + "\" time=\"day\">");
+    s.night[i] = attrValue(xml, String("name=\"") + BANDS[i] + "\" time=\"night\">");
+  }
+  s.vhfAurora = attrValue(xml, "name=\"vhf-aurora\" location=\"northern_hemi\">");
+  s.esNA  = attrValue(xml, "name=\"E-Skip\" location=\"north_america\">");
+  s.esEU  = attrValue(xml, "name=\"E-Skip\" location=\"europe\">");
+  s.esEU6 = attrValue(xml, "name=\"E-Skip\" location=\"europe_6m\">");
+  s.esEU4 = attrValue(xml, "name=\"E-Skip\" location=\"europe_4m\">");
+  s.valid = true;
+
+  lock(); solar = s; unlock();
+  bump(P_MAIN); bump(P_SPACE); bump(P_VHF);
+  return true;
+}
+
+bool fetchScales() {
+  WiFiClientSecure client; HTTPClient http;
+  if (!beginHttps(http, client, URL_SCALES)) return false;
+  if (http.GET() != 200) { http.end(); return false; }
+  JsonDocument filter;
+  filter["0"] = true;
+  JsonDocument doc;
+  DeserializationError err = deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter));
+  http.end();
+  if (err) return false;
+  JsonObject o = doc["0"];
+  if (o.isNull()) return false;
+  auto val = [](JsonVariant v) -> String { return v.isNull() ? String("") : v.as<String>(); };
+  Scales s;
+  s.r = val(o["R"]["Scale"]); s.rText = val(o["R"]["Text"]);
+  s.s = val(o["S"]["Scale"]); s.sText = val(o["S"]["Text"]);
+  s.g = val(o["G"]["Scale"]); s.gText = val(o["G"]["Text"]);
+  s.valid = true;
+  lock(); scales = s; unlock();
+  bump(P_SPACE);
+  return true;
+}
+
+time_t parseIsoUtc(const char* s) {   // "2026-12-14T16:56:00Z" or "2026-12-15T11:15:49"
+  int y, mo, d, h, mi, se = 0;
+  if (!s || sscanf(s, "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &h, &mi, &se) < 5) return 0;
+  return astro::civilToEpoch(y, mo, d, h, mi, se);
+}
+
+bool fetchXray() {
+  if (!timeOk()) return false;
+  WiFiClientSecure client; HTTPClient http;
+  if (!beginHttps(http, client, URL_XRAY)) return false;
+  if (http.GET() != 200) { http.end(); return false; }
+  Stream& st = http.getStream();
+  time_t now = time(nullptr);
+  time_t start = now - 6 * 3600;
+  static float buf[XR_BUCKETS];
+  for (int i = 0; i < XR_BUCKETS; i++) buf[i] = 0;
+  JsonDocument filter;
+  filter["time_tag"] = true; filter["flux"] = true; filter["energy"] = true;
+  int count = 0;
+  if (st.find("[")) {
+    do {
+      JsonDocument doc;
+      if (deserializeJson(doc, st, DeserializationOption::Filter(filter))) break;
+      const char* en = doc["energy"];
+      if (!en || strcmp(en, "0.1-0.8nm") != 0) continue;
+      time_t t = parseIsoUtc(doc["time_tag"].as<const char*>());
+      float f = doc["flux"] | 0.0f;
+      if (t < start || t > now + 300 || f <= 0) continue;
+      int b = (int)((t - start) * XR_BUCKETS / (6 * 3600));
+      if (b >= XR_BUCKETS) b = XR_BUCKETS - 1;
+      if (f > buf[b]) buf[b] = f;
+      count++;
+    } while (st.findUntil(",", "]"));
+  }
+  http.end();
+  if (count < 10) return false;
+  lock();
+  memcpy(xray.flux, buf, sizeof(buf));
+  xray.start = start;
+  xray.valid = true;
+  unlock();
+  bump(P_SPACE);
+  return true;
+}
+
+bool fetchPota() {
+  WiFiClientSecure client; HTTPClient http;
+  if (!beginHttps(http, client, URL_POTA)) return false;
+  if (http.GET() != 200) { http.end(); return false; }
+  Stream& st = http.getStream();
+  JsonDocument filter;
+  filter["activator"] = true; filter["frequency"] = true; filter["mode"] = true;
+  filter["reference"] = true; filter["spotTime"] = true; filter["locationDesc"] = true;
+  static Pota p;
+  p.n = 0;
+  if (st.find("[")) {
+    do {
+      JsonDocument doc;
+      if (deserializeJson(doc, st, DeserializationOption::Filter(filter))) break;
+      const char* tm = doc["spotTime"] | "";
+      // keep the newest POTA_MAX spots, sorted newest first
+      int pos = p.n;
+      while (pos > 0 && strcmp(tm, p.s[pos - 1].sortKey) > 0) pos--;
+      if (pos >= POTA_MAX) continue;
+      int last = p.n < POTA_MAX ? p.n : POTA_MAX - 1;
+      for (int i = last; i > pos; i--) p.s[i] = p.s[i - 1];
+      if (p.n < POTA_MAX) p.n++;
+      PotaSpot& s = p.s[pos];
+      copyStr(s.sortKey, sizeof(s.sortKey), tm);
+      // spotTime "2026-12-15T11:15:49" -> "11:15"
+      s.time[0] = 0;
+      if (strlen(tm) >= 16) { memcpy(s.time, tm + 11, 5); s.time[5] = 0; }
+      copyStr(s.act, sizeof(s.act), doc["activator"] | "");
+      JsonVariant fv = doc["frequency"];
+      String f = fv.is<const char*>() ? String(fv.as<const char*>()) : String(fv.as<float>(), 1);
+      if (f.endsWith(".0")) f.remove(f.length() - 2);
+      copyStr(s.freq, sizeof(s.freq), f.c_str());
+      copyStr(s.mode, sizeof(s.mode), doc["mode"] | "");
+      copyStr(s.ref, sizeof(s.ref), doc["reference"] | "");
+      String loc = doc["locationDesc"] | "";
+      int comma = loc.indexOf(',');
+      if (comma > 0) loc = loc.substring(0, comma);
+      copyStr(s.loc, sizeof(s.loc), loc.c_str());
+    } while (st.findUntil(",", "]"));
+  }
+  http.end();
+  p.valid = true;
+  lock(); pota = p; unlock();
+  bump(P_POTA);
+  return true;
+}
+
+bool fetchWeather() {
+  WiFiClientSecure client; HTTPClient http;
+  if (!beginHttps(http, client, URL_WX)) return false;
+  if (http.GET() != 200) { http.end(); return false; }
+  JsonDocument doc;
+  DeserializationError err = deserializeJson(doc, http.getStream());
+  http.end();
+  if (err) return false;
+  JsonObject c = doc["current"];
+  JsonObject d = doc["daily"];
+  if (c.isNull() || d.isNull()) return false;
+  Wx w;
+  w.temp = c["temperature_2m"] | 0.0f;
+  w.feels = c["apparent_temperature"] | 0.0f;
+  w.hum = c["relative_humidity_2m"] | 0.0f;
+  w.wind = c["wind_speed_10m"] | 0.0f;
+  w.wdir = c["wind_direction_10m"] | 0;
+  w.press = (c["pressure_msl"] | 0.0f) * 0.02953f;   // hPa -> inHg
+  w.code = c["weather_code"] | 0;
+  for (int i = 0; i < 4; i++) {
+    w.dCode[i] = d["weather_code"][i] | 0;
+    w.dMax[i] = d["temperature_2m_max"][i] | 0.0f;
+    w.dMin[i] = d["temperature_2m_min"][i] | 0.0f;
+    w.dPop[i] = d["precipitation_probability_max"][i] | 0;
+    const char* date = d["time"][i] | "";
+    int y = 0, m = 0, dd = 0;
+    w.dWday[i] = sscanf(date, "%d-%d-%d", &y, &m, &dd) == 3 ? astro::weekday(y, m, dd) : -1;
+  }
+  w.valid = true;
+  lock(); wx = w; unlock();
+  bump(P_WX);
+  return true;
+}
+
+// ---- satellites ----
+Sgp4 sgp[NUM_SATS];
+bool sgpReady[NUM_SATS];
+
+bool fetchTle() {
+  WiFiClientSecure client; HTTPClient http;
+  if (!beginHttps(http, client, URL_TLE)) return false;
+  if (http.GET() != 200) { http.end(); return false; }
+  Stream& st = http.getStream();
+  st.setTimeout(5000);
+  int found = 0;
+  bool got[NUM_SATS] = {false};
+  while (found < NUM_SATS) {
+    String line = st.readStringUntil('\n');
+    if (line.length() == 0 && !st.available() && !http.connected()) break;
+    line.trim();
+    if (!line.startsWith("1 ") || line.length() < 69) continue;
+    int cat = line.substring(2, 7).toInt();
+    for (int i = 0; i < NUM_SATS; i++) {
+      if (SAT_IDS[i] != cat || got[i]) continue;
+      String l2 = st.readStringUntil('\n');
+      l2.trim();
+      if (!l2.startsWith("2 ") || l2.length() < 69) break;
+      char n[25], a[130], b[130];
+      copyStr(n, sizeof(n), SAT_NAMES[i]);
+      copyStr(a, sizeof(a), line.c_str());
+      copyStr(b, sizeof(b), l2.c_str());
+      sgp[i].site(SITE_LAT, SITE_LON, 20);
+      sgpReady[i] = sgp[i].init(n, a, b);
+      got[i] = sgpReady[i];
+      if (got[i]) found++;
+      break;
+    }
+  }
+  http.end();
+  if (!found) return false;
+  lock(); sats.tleOk = true; sats.tleAt = time(nullptr); unlock();
+  return true;
+}
+
+void computePasses() {
+  if (!timeOk()) return;
+  time_t now = time(nullptr);
+  SatPass res[NUM_SATS];
+  for (int i = 0; i < NUM_SATS; i++) {
+    if (!sgpReady[i]) continue;
+    // start 20 minutes back so a pass already in progress is found
+    sgp[i].initpredpoint((unsigned long)(now - 1200), 0.0);
+    for (int k = 0; k < 8; k++) {
+      passinfo ps;
+      bool ok = sgp[i].nextpass(&ps, 20);
+      vTaskDelay(2);
+      if (!ok) break;
+      time_t los = (time_t)((ps.jdstop - 2440587.5) * 86400.0);
+      if (los < now || ps.maxelevation < 5.0) continue;
+      res[i].has = true;
+      res[i].aos = (time_t)((ps.jdstart - 2440587.5) * 86400.0);
+      res[i].los = los;
+      res[i].maxEl = ps.maxelevation;
+      res[i].azAos = ps.azstart;
+      break;
+    }
+    vTaskDelay(2);
+  }
+  lock(); memcpy(sats.pass, res, sizeof(res)); unlock();
+  bump(P_SATS);
+}
+
+void computeIss() {
+  if (!timeOk() || !sgpReady[0]) return;
+  sgp[0].findsat((unsigned long)time(nullptr));
+  lock();
+  sats.issOk = true;
+  sats.issLat = sgp[0].satLat; sats.issLon = sgp[0].satLon; sats.issAlt = sgp[0].satAlt;
+  sats.issAz = sgp[0].satAz; sats.issEl = sgp[0].satEl;
+  unlock();
+}
+
+// ---- sun and moon ----
+void computeAstro() {
+  if (!timeOk()) return;
+  time_t now = time(nullptr);
+  struct tm lt;
+  localtime_r(&now, &lt);
+  time_t midnight = now - (lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec);
+  Astro a;
+  time_t peak, dummy;
+  astro::crossings(0, midnight, SITE_LAT, SITE_LON, -0.833, a.sunRise, a.sunSet, a.sunNoon);
+  astro::crossings(0, midnight, SITE_LAT, SITE_LON, -6.0, a.civDawn, a.civDusk, dummy);
+  astro::crossings(1, midnight, SITE_LAT, SITE_LON, -0.833, a.moonRise, a.moonSet, peak);
+  double jd = astro::julian(now);
+  astro::altAz(astro::sunPos(jd), jd, SITE_LAT, SITE_LON, a.sunEl, a.sunAz);
+  astro::moonAltAz(jd, SITE_LAT, SITE_LON, a.moonEl, a.moonAz, &a.moonDist);
+  astro::moonPhase(jd, a.moonElong, a.moonIllum);
+  a.valid = true;
+  lock(); astroData = a; unlock();
+  bump(P_SUNMOON);
+}
+
+// ---- DX cluster (telnet) ----
+WiFiClient dxClient;
+uint32_t dxConnectAt = 0, dxLastTry = 0;
+bool dxLoginSent = false;
+int dxHostIdx = 0;
+String dxLine;
+
+void addDxSpot(const String& raw) {
+  // "DX de W1AW-#:    14025.0  K1ABC        CW 18 dB 22 WPM CQ             1234Z"
+  if (!raw.startsWith("DX de ")) return;
+  int colon = raw.indexOf(':', 6);
+  if (colon < 0) return;
+  DxSpot s;
+  copyStr(s.de, sizeof(s.de), raw.substring(6, colon).c_str());
+  char* dash = strchr(s.de, '-'); if (dash) *dash = 0;
+  String rest = raw.substring(colon + 1);
+  rest.trim();
+  int sp1 = rest.indexOf(' ');
+  if (sp1 < 0) return;
+  copyStr(s.freq, sizeof(s.freq), rest.substring(0, sp1).c_str());
+  rest = rest.substring(sp1); rest.trim();
+  int sp2 = rest.indexOf(' ');
+  String call = sp2 < 0 ? rest : rest.substring(0, sp2);
+  copyStr(s.dx, sizeof(s.dx), call.c_str());
+  rest = sp2 < 0 ? String("") : rest.substring(sp2);
+  rest.trim();
+  // time is the last "1234Z" token; some clusters add a grid square after it
+  s.time[0] = 0;
+  for (int i = (int)rest.length() - 5; i >= 0; i--) {
+    if (rest[i + 4] == 'Z' && isdigit(rest[i]) && isdigit(rest[i + 1]) && isdigit(rest[i + 2]) &&
+        isdigit(rest[i + 3]) && (i == 0 || rest[i - 1] == ' ') &&
+        (i + 5 == (int)rest.length() || rest[i + 5] == ' ')) {
+      snprintf(s.time, sizeof(s.time), "%c%c%c%c", rest[i], rest[i + 1], rest[i + 2], rest[i + 3]);
+      rest = rest.substring(0, i);
+      rest.trim();
+      break;
+    }
+  }
+  // squeeze repeated spaces in the comment
+  String note; bool spc = false;
+  for (unsigned i = 0; i < rest.length(); i++) {
+    char c = rest[i];
+    if (c == ' ') { if (!spc) note += c; spc = true; } else { note += c; spc = false; }
+  }
+  copyStr(s.note, sizeof(s.note), note.c_str());
+  if (!s.dx[0] || atof(s.freq) <= 0) return;
+
+  lock();
+  int n = dxc.n < DX_MAX ? dxc.n : DX_MAX - 1;
+  for (int i = n; i > 0; i--) dxc.s[i] = dxc.s[i - 1];
+  dxc.s[0] = s;
+  if (dxc.n < DX_MAX) dxc.n++;
+  unlock();
+  bump(P_DX);
+}
+
+void serviceCluster() {
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (!dxClient.connected()) {
+    if (dxc.connected) { lock(); dxc.connected = false; unlock(); bump(P_DX); }
+    if (millis() - dxLastTry < 60000 && dxLastTry != 0) return;
+    dxLastTry = millis();
+    const ClusterHost& h = CLUSTERS[dxHostIdx];
+    if (dxClient.connect(h.host, h.port, 5000)) {
+      dxConnectAt = millis();
+      dxLoginSent = false;
+      dxLine = "";
+      lock(); dxc.connected = true; dxc.host = h.host; unlock();
+      bump(P_DX);
+    } else {
+      dxHostIdx = (dxHostIdx + 1) % (sizeof(CLUSTERS) / sizeof(CLUSTERS[0]));
+    }
+    return;
+  }
+  int budget = 2048;
+  while (dxClient.available() && budget-- > 0) {
+    char c = dxClient.read();
+    if (c == '\r') continue;
+    if (c == '\n') {
+      addDxSpot(dxLine);
+      dxLine = "";
+      continue;
+    }
+    if (dxLine.length() < 200) dxLine += c;
+    if (!dxLoginSent) {
+      String l = dxLine; l.toLowerCase();
+      if (l.indexOf("call") >= 0 || l.indexOf("login") >= 0) {
+        delay(200);
+        dxClient.print(String(CALLSIGN) + "\r\n");
+        dxLoginSent = true;
+        dxLine = "";
+      }
+    }
+  }
+  if (!dxLoginSent && millis() - dxConnectAt > 6000) {
+    dxClient.print(String(CALLSIGN) + "\r\n");
+    dxLoginSent = true;
+  }
+}
+
+// ---- background task ----
+void fetchTask(void*) {
+  uint32_t tHam = 0, tScale = 0, tXray = 0, tPota = 0, tWx = 0, tTle = 0, tPass = 0, tIss = 0, tAstro = 0, tWifi = 0;
+  bool first = true;
+  const uint32_t MIN = 60000UL;
+  for (;;) {
+    uint32_t now = millis();
+    if (WiFi.status() != WL_CONNECTED) {
+      if (now - tWifi > 30000) { tWifi = now; WiFi.reconnect(); }
+      vTaskDelay(pdMS_TO_TICKS(500));
+      continue;
+    }
+    // each fetch: on success wait the full interval, on failure retry sooner
+    if (first || now - tHam > 15 * MIN)  { bool ok = fetchHamqsl(); lastHamqslOk = ok; tHam = ok ? now : now - 14 * MIN; bump(P_MAIN); }
+    if (first || now - tScale > 10 * MIN) { tScale = fetchScales() ? now : now - 9 * MIN; }
+    if (first || now - tXray > 10 * MIN)  { tXray = fetchXray() ? now : now - 9 * MIN; }
+    if (first || now - tPota > 2 * MIN)   { tPota = fetchPota() ? now : now - MIN; }
+    if (first || now - tWx > 15 * MIN)    { tWx = fetchWeather() ? now : now - 14 * MIN; }
+    if (first || now - tTle > 720 * MIN)  { tTle = fetchTle() ? now : now - 705 * MIN; tPass = 0; }
+    if (timeOk()) {
+      if (tPass == 0 || now - tPass > 10 * MIN) { computePasses(); tPass = millis(); }
+      if (now - tIss > 10000)                   { computeIss(); tIss = now; bump(P_SATS); }
+      if (tAstro == 0 || now - tAstro > 10 * MIN) { computeAstro(); tAstro = millis(); }
+    }
+    first = false;
+    serviceCluster();
+    vTaskDelay(pdMS_TO_TICKS(50));
+  }
+}
+
+// =================================================================
+//                              DRAWING
+// =================================================================
+
+void setFont(const lgfx::IFont* f, uint16_t fg, uint16_t bg, lgfx::textdatum_t d) {
+  lcd.setFont(f);
+  lcd.setTextColor(fg, bg);
+  lcd.setTextDatum(d);
+}
+#define D_TL lgfx::textdatum_t::top_left
+#define D_TC lgfx::textdatum_t::top_center
+#define D_TR lgfx::textdatum_t::top_right
+#define D_ML lgfx::textdatum_t::middle_left
+#define D_MC lgfx::textdatum_t::middle_center
+#define D_MR lgfx::textdatum_t::middle_right
+
+void drawHeaderClock() {
+  if (page == P_MAIN) return;
+  char buf[10] = "--:--Z";
+  if (timeOk()) {
+    time_t now = time(nullptr); struct tm u; gmtime_r(&now, &u);
+    strftime(buf, sizeof(buf), "%H:%MZ", &u);
+  }
+  lcd.fillRect(176, 2, 54, 18, C_HEADER);
+  setFont(&fonts::Font2, C_WHITE, C_HEADER, D_MR);
+  lcd.drawString(buf, 228, 11);
+}
+
+void drawHeader() {
+  lcd.fillRect(0, 0, 320, 22, C_HEADER);
+  setFont(&fonts::Font2, C_WHITE, C_HEADER, D_ML);
+  lcd.drawString(String(CALLSIGN) + "  " + PAGE_TITLES[page], 6, 11);
+  // page dots
+  for (int i = 0; i < NUM_PAGES; i++) {
+    int x = 242 + i * 9;
+    if (i == page) lcd.fillCircle(x, 11, 3, C_WHITE);
+    else lcd.drawCircle(x, 11, 2, rgb(150, 180, 255));
+  }
+  // Wi-Fi dot
+  bool up = WiFi.status() == WL_CONNECTED;
+  lcd.fillRect(232, 8, 4, 7, up ? C_GREEN : C_RED);
+  drawHeaderClock();
+}
+
+void clearBody() { lcd.fillRect(0, 22, 320, 218, C_BG); }
+
+void footer(const String& txt, uint16_t col = C_DIM) {
+  lcd.fillRect(0, 229, 320, 11, C_BG);
+  setFont(&fonts::Font0, col, C_BG, D_TL);
+  lcd.drawString(txt, 6, 230);
+}
+
+// ---------- page 1: main ----------
+void drawClocks() {
+  struct tm utc, loc;
+  time_t now = time(nullptr);
+  char u[12] = "--:--:--", l[12] = "--:--:--";
+  if (timeOk()) {
+    gmtime_r(&now, &utc); localtime_r(&now, &loc);
+    strftime(u, sizeof(u), "%H:%M:%S", &utc);
+    strftime(l, sizeof(l), "%H:%M:%S", &loc);
+  }
+  const char* vals[2] = {u, l};
+  const uint16_t cols[2] = {C_CYAN, C_WHITE};
+  for (int i = 0; i < 2; i++) {
+    clockSpr.fillSprite(C_BG);
+    clockSpr.setFont(&fonts::Font4);
+    clockSpr.setTextColor(cols[i], C_BG);
+    clockSpr.setTextDatum(D_MC);
+    clockSpr.drawString(vals[i], 70, 14);
+    clockSpr.pushSprite(i == 0 ? 10 : 170, 37);
+  }
+}
+
+void drawTile(int x, int y, int w, int h, const char* label, const String& value, uint16_t color) {
+  lcd.fillRoundRect(x, y, w, h, 6, C_PANEL);
+  setFont(&fonts::Font0, C_GREY, C_PANEL, D_TC);
+  lcd.drawString(label, x + w / 2, y + 5);
+  bool small = value.length() > 4 || w < 56;
+  setFont(small ? &fonts::Font2 : &fonts::Font4, color, C_PANEL, D_MC);
+  lcd.drawString(value.length() ? value : String("--"), x + w / 2, y + h / 2 + 6);
+}
+
+void drawMain() {
+  setFont(&fonts::Font0, C_GREY, C_BG, D_TC);
+  lcd.drawString("UTC", 80, 26);
+  lcd.drawString(LOCAL_NAME, 240, 26);
+  drawClocks();
+
+  lock();
+  Solar s = solar;
+  unlock();
+  drawTile(4,   70, 60, 50, "SFI",   s.sfi,  sfiColor(s.sfi));
+  drawTile(67,  70, 60, 50, "SSN",   s.ssn,  C_WHITE);
+  drawTile(130, 70, 60, 50, "A-IDX", s.aIdx, aColor(s.aIdx));
+  drawTile(193, 70, 60, 50, "K-IDX", s.kIdx, kColor(s.kIdx));
+  drawTile(256, 70, 60, 50, "X-RAY", s.xray, xrayColor(s.xray));
+
+  static const char* BANDS[4] = {"80m-40m", "30m-20m", "17m-15m", "12m-10m"};
+  const int top = 125;
+  lcd.fillRoundRect(4, top, 312, 86, 6, C_PANEL);
+  setFont(&fonts::Font2, C_GREY, C_PANEL, D_TL);
+  lcd.drawString("HF BAND", 14, top + 3);
+  lcd.setTextDatum(D_TC);
+  lcd.drawString("DAY", 175, top + 3);
+  lcd.drawString("NIGHT", 265, top + 3);
+  lcd.drawFastHLine(10, top + 20, 300, C_BG);
+  for (int i = 0; i < 4; i++) {
+    int y = top + 23 + i * 15;
+    setFont(&fonts::Font2, C_WHITE, C_PANEL, D_TL);
+    lcd.drawString(BANDS[i], 14, y);
+    String d = s.day[i].length() ? s.day[i] : String("--");
+    String n = s.night[i].length() ? s.night[i] : String("--");
+    setFont(&fonts::Font2, condColor(d), C_PANEL, D_TC);
+    lcd.drawString(d, 175, y);
+    lcd.setTextColor(condColor(n), C_PANEL);
+    lcd.drawString(n, 265, y);
+  }
+  setFont(&fonts::Font0, C_WHITE, C_BG, D_TL);
+  String line = "Geomag: " + (s.geomag.length() ? s.geomag : String("--")) +
+                "   Noise: " + (s.noise.length() ? s.noise : String("--")) +
+                "   Wind: " + (s.wind.length() ? s.wind + " km/s" : String("--"));
+  lcd.fillRect(0, 214, 320, 12, C_BG);
+  lcd.drawString(line, 6, 216);
+  uint32_t crashes = prefs.getUInt("crashes", 0);
+  if (crashes) footer("Crashes since update: " + String(crashes) + "  last: " + prefs.getString("lastwhy", ""), C_ORANGE);
+  else if (lastHamqslOk && s.valid) footer("N0NBH hamqsl.com  upd " + s.updated);
+  else if (s.valid) footer("Data update failed - retrying", C_ORANGE);
+  else footer("Getting solar data...", C_GREY);
+}
+
+// ---------- page 2: space weather ----------
+void drawSpace() {
+  lock(); Solar s = solar; Scales sc = scales; Xray xr = xray; unlock();
+
+  const char* names[3] = {"RADIO BLACKOUT", "SOLAR RADIATION", "GEOMAG STORM"};
+  String vals[3]  = {sc.r, sc.s, sc.g};
+  String texts[3] = {sc.rText, sc.sText, sc.gText};
+  const char letters[3] = {'R', 'S', 'G'};
+  for (int i = 0; i < 3; i++) {
+    int x = 4 + i * 105, w = 102;
+    lcd.fillRoundRect(x, 26, w, 44, 6, C_PANEL);
+    setFont(&fonts::Font0, C_GREY, C_PANEL, D_TC);
+    lcd.drawString(names[i], x + w / 2, 30);
+    String v = (vals[i].length() && vals[i] != "null") ? String(letters[i]) + vals[i] : String(letters[i]) + "-";
+    setFont(&fonts::Font4, scaleColor(vals[i]), C_PANEL, D_MC);
+    lcd.drawString(sc.valid ? v : String("--"), x + w / 2, 55);
+  }
+
+  drawTile(4,   74, 60, 42, "WIND",   s.wind, C_WHITE);
+  float bz = s.bz.toFloat();
+  drawTile(67,  74, 60, 42, "BZ nT",  s.bz, !s.bz.length() ? C_GREY : (bz <= -10 ? C_RED : (bz <= -5 ? C_YELLOW : C_GREEN)));
+  drawTile(130, 74, 60, 42, "PROTON", s.proton, C_WHITE);
+  drawTile(193, 74, 60, 42, "K-IDX",  s.kIdx, kColor(s.kIdx));
+  drawTile(256, 74, 60, 42, "AURORA", s.aurora, C_WHITE);
+
+  // X-ray graph: 1e-8 (A) .. 1e-3 on a log scale
+  const int gx = 24, gy = 122, gw = 290, gh = 98;
+  lcd.fillRect(gx, gy, gw, gh, C_PANEL);
+  const char* cls[5] = {"A", "B", "C", "M", "X"};
+  const uint16_t clsCol[5] = {C_DIM, C_GREY, C_GREEN, C_YELLOW, C_RED};
+  for (int k = 0; k < 5; k++) {
+    int y = gy + gh - (int)((k + 1) * gh / 5.0);
+    lcd.drawFastHLine(gx, y, gw, C_LINE);
+    setFont(&fonts::Font0, clsCol[k], C_BG, D_MR);
+    lcd.drawString(cls[k], gx - 6, y + gh / 10);
+  }
+  if (xr.valid) {
+    int prevY = -1, prevX = 0;
+    for (int i = 0; i < XR_BUCKETS; i++) {
+      float f = xr.flux[i];
+      if (f <= 0) { prevY = -1; continue; }
+      float lg = log10f(f);              // -8 .. -3
+      float frac = (lg + 8.0f) / 5.0f;
+      if (frac < 0) frac = 0;
+      if (frac > 1) frac = 1;
+      int y = gy + gh - 1 - (int)(frac * (gh - 2));
+      int x = gx + i * gw / XR_BUCKETS;
+      uint16_t col = lg >= -4 ? C_RED : (lg >= -5 ? C_YELLOW : (lg >= -6 ? C_GREEN : C_CYAN));
+      if (prevY >= 0) lcd.drawLine(prevX, prevY, x, y, col);
+      else lcd.drawPixel(x, y, col);
+      prevY = y; prevX = x;
+    }
+  } else {
+    setFont(&fonts::Font2, C_GREY, C_PANEL, D_MC);
+    lcd.drawString("Loading X-ray data...", gx + gw / 2, gy + gh / 2);
+  }
+  footer("GOES X-ray 0.1-0.8nm, last 6 h   NOAA SWPC + N0NBH");
+}
+
+// ---------- page 3: gray line map ----------
+const int MAP_Y = 22, MAP_W = 320, MAP_H = 160;
+
+inline bool isLand(int x, int y) {
+  uint8_t b = pgm_read_byte(&LANDMASK[y * (MAP_W / 8) + (x >> 3)]);
+  return b & (0x80 >> (x & 7));
+}
+
+void drawMap() {
+  time_t now = time(nullptr);
+  double jd = astro::julian(now);
+  double sLat, sLon, mLat, mLon;
+  astro::subPoint(astro::sunPos(jd), jd, sLat, sLon);
+  astro::subPoint(astro::moonPos(jd), jd, mLat, mLon);
+  double sd = sin(sLat * astro::D2R), cd = cos(sLat * astro::D2R);
+  static float cosH[MAP_W];
+  for (int x = 0; x < MAP_W; x++) {
+    double lon = -180.0 + (x + 0.5) * 360.0 / MAP_W;
+    cosH[x] = cos((lon - sLon) * astro::D2R);
+  }
+  // colors: [sea, land] for day, civil twilight (gray line), nautical, night
+  const uint16_t sea[4]  = {rgb(36, 100, 180), rgb(110, 90, 150), rgb(26, 40, 96),  rgb(8, 16, 48)};
+  const uint16_t land[4] = {rgb(96, 150, 64),  rgb(160, 130, 80), rgb(46, 66, 36),  rgb(22, 36, 22)};
+  const float T0 = 0.0f, T6 = -0.104528f, T12 = -0.207912f;   // sin(0), sin(-6), sin(-12)
+
+  lcd.startWrite();
+  for (int y = 0; y < MAP_H; y++) {
+    double lat = 90.0 - (y + 0.5) * 180.0 / MAP_H;
+    float sl = sin(lat * astro::D2R), cl = cos(lat * astro::D2R);
+    float a = sl * sd, b = cl * cd;
+    int runStart = 0; uint16_t runCol = 0;
+    for (int x = 0; x <= MAP_W; x++) {
+      uint16_t col = runCol;
+      if (x < MAP_W) {
+        float e = a + b * cosH[x];
+        int z = e > T0 ? 0 : (e > T6 ? 1 : (e > T12 ? 2 : 3));
+        col = isLand(x, y) ? land[z] : sea[z];
+      }
+      if (x == 0) { runCol = col; continue; }
+      if (x == MAP_W || col != runCol) {
+        lcd.drawFastHLine(runStart, MAP_Y + y, x - runStart, runCol);
+        runStart = x; runCol = col;
+      }
+    }
+  }
+  lcd.endWrite();
+
+  auto px = [](double lon) { return (int)((lon + 180.0) / 360.0 * MAP_W); };
+  auto py = [](double lat) { return MAP_Y + (int)((90.0 - lat) / 180.0 * MAP_H); };
+  // moon, sun, and home
+  lcd.fillCircle(px(mLon), py(mLat), 4, rgb(220, 220, 220));
+  lcd.drawCircle(px(mLon), py(mLat), 4, C_BG);
+  lcd.fillCircle(px(sLon), py(sLat), 6, C_YELLOW);
+  lcd.drawCircle(px(sLon), py(sLat), 6, C_ORANGE);
+  int hx = px(SITE_LON), hy = py(SITE_LAT);
+  lcd.fillCircle(hx, hy, 3, C_RED);
+  lcd.drawCircle(hx, hy, 4, C_WHITE);
+
+  lcd.fillRect(0, MAP_Y + MAP_H, 320, 240 - MAP_Y - MAP_H, C_BG);
+  char buf[64];
+  snprintf(buf, sizeof(buf), "Sun over %.0f%c %.0f%c    Moon over %.0f%c %.0f%c",
+           fabs(sLat), sLat >= 0 ? 'N' : 'S', fabs(sLon), sLon >= 0 ? 'E' : 'W',
+           fabs(mLat), mLat >= 0 ? 'N' : 'S', fabs(mLon), mLon >= 0 ? 'E' : 'W');
+  setFont(&fonts::Font0, C_WHITE, C_BG, D_TL);
+  lcd.drawString(buf, 6, 188);
+
+  lock(); Astro a = astroData; unlock();
+  String gl = "Gray line here: dawn " + fmtLocal(a.civDawn, false) + "-" + fmtLocal(a.sunRise, false) +
+              "  dusk " + fmtLocal(a.sunSet, false) + "-" + fmtLocal(a.civDusk, false);
+  setFont(&fonts::Font0, C_CYAN, C_BG, D_TL);
+  lcd.drawString(a.valid ? gl : String("Gray line times: calculating..."), 6, 201);
+
+  // legend
+  const char* lab[4] = {"Day", "Gray line", "Twilight", "Night"};
+  int x = 6;
+  for (int i = 0; i < 4; i++) {
+    lcd.fillRect(x, 214, 10, 9, land[i]);
+    setFont(&fonts::Font0, C_GREY, C_BG, D_TL);
+    lcd.drawString(lab[i], x + 14, 215);
+    x += 14 + lcd.textWidth(lab[i]) + 8;
+  }
+  lcd.fillCircle(x + 4, 218, 3, C_RED);
+  lcd.drawString(GRID, x + 12, 215);
+  footer("Map refreshes every 5 minutes");
+}
+
+// ---------- page 4: POTA ----------
+static const char* POTA_BANDS[6] = {"ALL", "80", "40", "20", "15", "10"};
+static const char* POTA_MODES[4] = {"ALL MODES", "SSB", "CW", "DATA"};
+int potaBand = 0, potaMode = 0, potaScroll = 0;
+const int POTA_ROWS = 8, POTA_ROW_H = 20, POTA_LIST_Y = 62;
+const int POTA_ARROW_X = 286;
+
+int bandOf(const char* freqKhz) {
+  float f = atof(freqKhz);
+  if (f >= 3500 && f <= 4000) return 1;
+  if (f >= 7000 && f <= 7300) return 2;
+  if (f >= 14000 && f <= 14350) return 3;
+  if (f >= 21000 && f <= 21450) return 4;
+  if (f >= 28000 && f <= 29700) return 5;
+  return 0;
+}
+
+bool modeMatches(const char* m) {
+  if (potaMode == 0) return true;
+  String u = m; u.toUpperCase();
+  if (potaMode == 1) return u == "SSB" || u == "USB" || u == "LSB" || u == "PHONE";
+  if (potaMode == 2) return u == "CW";
+  return u == "FT8" || u == "FT4" || u == "DATA" || u == "RTTY" || u == "PSK31" || u == "JS8";
+}
+
+void drawPotaChips() {
+  lcd.fillRect(0, 22, 320, 24, C_BG);
+  for (int i = 0; i < 6; i++) {
+    int x = 4 + i * 40, w = 36;
+    bool on = potaBand == i;
+    lcd.fillRoundRect(x, 24, w, 20, 5, on ? C_HEADER : C_PANEL);
+    setFont(&fonts::Font2, on ? C_WHITE : C_GREY, on ? C_HEADER : C_PANEL, D_MC);
+    lcd.drawString(POTA_BANDS[i], x + w / 2, 34);
+  }
+  bool on = potaMode != 0;
+  lcd.fillRoundRect(246, 24, 70, 20, 5, on ? C_ORANGE : C_PANEL);
+  setFont(&fonts::Font2, on ? C_BG : C_GREY, on ? C_ORANGE : C_PANEL, D_MC);
+  lcd.drawString(potaMode == 0 ? "MODE" : POTA_MODES[potaMode], 281, 34);
+}
+
+void drawPota() {
+  static Pota p;                       // static: too big for the loop stack
+  lock(); p = pota; unlock();
+  // filter
+  static int idx[POTA_MAX];
+  int n = 0;
+  for (int i = 0; i < p.n; i++) {
+    if (potaBand && bandOf(p.s[i].freq) != potaBand) continue;
+    if (!modeMatches(p.s[i].mode)) continue;
+    idx[n++] = i;
+  }
+  int maxScroll = n > POTA_ROWS ? n - POTA_ROWS : 0;
+  if (potaScroll > maxScroll) potaScroll = maxScroll;
+  if (potaScroll < 0) potaScroll = 0;
+
+  drawPotaChips();
+  const int cols[5] = {6, 44, 130, 184, 220};
+  const char* heads[5] = {"UTC", "ACTIVATOR", "FREQ", "MODE", "PARK"};
+  lcd.fillRect(0, 46, 320, 183, C_BG);
+  setFont(&fonts::Font0, C_GREY, C_BG, D_TL);
+  for (int i = 0; i < 5; i++) lcd.drawString(heads[i], cols[i], 49);
+  lcd.drawFastHLine(4, 59, POTA_ARROW_X - 8, C_LINE);
+
+  if (!p.valid || n == 0) {
+    setFont(&fonts::Font2, C_GREY, C_BG, D_MC);
+    lcd.drawString(!p.valid ? "Loading POTA spots..." : "No spots match this filter", 142, 140);
+  }
+  for (int r = 0; r < POTA_ROWS && potaScroll + r < n; r++) {
+    PotaSpot& s = p.s[idx[potaScroll + r]];
+    int y = POTA_LIST_Y + 2 + r * POTA_ROW_H;
+    uint16_t bg = (r % 2) ? C_PANEL : C_BG;
+    if (r % 2) lcd.fillRect(2, y - 2, POTA_ARROW_X - 6, POTA_ROW_H, C_PANEL);
+    setFont(&fonts::Font2, C_GREY, bg, D_TL);   lcd.drawString(s.time, cols[0], y);
+    setFont(&fonts::Font2, C_CYAN, bg, D_TL);   lcd.drawString(s.act, cols[1], y);
+    setFont(&fonts::Font2, C_WHITE, bg, D_TL);  lcd.drawString(s.freq, cols[2], y);
+    String m = s.mode; if (m.length() > 4) m = m.substring(0, 4);
+    setFont(&fonts::Font2, C_YELLOW, bg, D_TL); lcd.drawString(m, cols[3], y);
+    setFont(&fonts::Font2, C_GREEN, bg, D_TL);  lcd.drawString(s.ref, cols[4], y);
+  }
+
+  // scroll arrows on the right edge
+  const int ax = POTA_ARROW_X, aw = 32, top = POTA_LIST_Y, h = POTA_ROWS * POTA_ROW_H;
+  bool canUp = potaScroll > 0, canDn = potaScroll < maxScroll;
+  lcd.fillRoundRect(ax, top, aw, h / 2 - 2, 5, C_PANEL);
+  lcd.fillRoundRect(ax, top + h / 2 + 2, aw, h / 2 - 2, 5, C_PANEL);
+  int cx = ax + aw / 2, uy = top + h / 4, dy = top + 3 * h / 4;
+  lcd.fillTriangle(cx - 9, uy + 6, cx + 9, uy + 6, cx, uy - 8, canUp ? C_WHITE : C_LINE);
+  lcd.fillTriangle(cx - 9, dy - 6, cx + 9, dy - 6, cx, dy + 8, canDn ? C_WHITE : C_LINE);
+
+  String f = String(POTA_BANDS[potaBand]) + (potaBand ? "m" : " bands") + ", " + POTA_MODES[potaMode];
+  if (n) f += "   " + String(potaScroll + 1) + "-" + String(min(n, potaScroll + POTA_ROWS)) + " of " + String(n);
+  footer(f + "   api.pota.app");
+}
+
+// returns true if the touch was handled by the POTA page controls
+bool potaTouch(int x, int y, int dy, bool isSwipeV) {
+  if (isSwipeV) {
+    potaScroll += dy < 0 ? POTA_ROWS - 1 : -(POTA_ROWS - 1);   // swipe up = later rows
+    clearBody(); drawPota();
+    return true;
+  }
+  if (y >= 22 && y < 46) {               // chip bar
+    if (x >= 246) potaMode = (potaMode + 1) % 4;
+    else {
+      int i = (x - 4) / 40;
+      if (i < 0) i = 0;
+      if (i > 5) i = 5;
+      potaBand = i;
+    }
+    potaScroll = 0;
+    prefs.putUChar("potaBand", potaBand);
+    prefs.putUChar("potaMode", potaMode);
+    clearBody(); drawPota();
+    return true;
+  }
+  if (x >= POTA_ARROW_X - 4 && y >= POTA_LIST_Y) {   // arrows
+    potaScroll += (y < POTA_LIST_Y + POTA_ROWS * POTA_ROW_H / 2) ? -(POTA_ROWS - 1) : (POTA_ROWS - 1);
+    clearBody(); drawPota();
+    return true;
+  }
+  return false;
+}
+
+// ---------- page 5: DX cluster ----------
+void drawDx() {
+  lock(); Dx d = dxc; unlock();
+  const int cols[5] = {6, 44, 128, 196, 262};
+  const char* heads[5] = {"UTC", "DX", "FREQ", "SPOTTER", ""};
+  setFont(&fonts::Font0, C_GREY, C_BG, D_TL);
+  for (int i = 0; i < 4; i++) lcd.drawString(heads[i], cols[i], 27);
+  lcd.drawFastHLine(4, 37, 312, C_LINE);
+  if (d.n == 0) {
+    setFont(&fonts::Font2, C_GREY, C_BG, D_MC);
+    lcd.drawString(d.connected ? "Connected, waiting for spots..." : "Connecting to DX cluster...", 160, 120);
+  }
+  for (int i = 0; i < d.n; i++) {
+    int y = 41 + i * 20;
+    if (i % 2) lcd.fillRect(2, y - 1, 316, 20, C_PANEL);
+    uint16_t bg = (i % 2) ? C_PANEL : C_BG;
+    DxSpot& s = d.s[i];
+    setFont(&fonts::Font2, C_GREY, bg, D_TL);   lcd.drawString(s.time, cols[0], y);
+    setFont(&fonts::Font2, C_CYAN, bg, D_TL);   lcd.drawString(s.dx, cols[1], y);
+    setFont(&fonts::Font2, C_WHITE, bg, D_TL);  lcd.drawString(s.freq, cols[2], y);
+    setFont(&fonts::Font0, C_GREY, bg, D_TL);   lcd.drawString(s.de, cols[3], y + 1);
+    setFont(&fonts::Font0, C_DIM, bg, D_TL);
+    String note = s.note; if (note.length() > 9) note = note.substring(0, 9);
+    lcd.drawString(note, cols[4], y + 1);
+    setFont(&fonts::Font0, C_DIM, bg, D_TL);
+  }
+  footer(d.connected ? String("Live from ") + d.host + " as " + CALLSIGN : String("Cluster offline - retrying every minute"),
+         d.connected ? C_DIM : C_ORANGE);
+}
+
+// ---------- page 6: VHF ----------
+void drawVhf() {
+  lock(); Solar s = solar; unlock();
+  struct Row { const char* label; String val; };
+  Row rows[5] = {
+    {"Aurora (VHF), N. hemisphere", s.vhfAurora},
+    {"E-skip, North America",       s.esNA},
+    {"E-skip, Europe",              s.esEU},
+    {"E-skip, Europe 6 m",          s.esEU6},
+    {"E-skip, Europe 4 m",          s.esEU4},
+  };
+  lcd.fillRoundRect(4, 26, 312, 112, 6, C_PANEL);
+  for (int i = 0; i < 5; i++) {
+    int y = 32 + i * 21;
+    setFont(&fonts::Font2, C_WHITE, C_PANEL, D_TL);
+    lcd.drawString(rows[i].label, 12, y);
+    String v = rows[i].val.length() ? rows[i].val : String("--");
+    setFont(&fonts::Font2, vhfColor(rows[i].val), C_PANEL, D_TR);
+    lcd.drawString(v, 308, y);
+  }
+  drawTile(4,   144, 75, 48, "AURORA LVL", s.aurora, C_WHITE);
+  drawTile(83,  144, 75, 48, "AUR LAT", s.latdeg, C_WHITE);
+  float bz = s.bz.toFloat();
+  drawTile(162, 144, 75, 48, "BZ nT", s.bz, !s.bz.length() ? C_GREY : (bz <= -10 ? C_RED : (bz <= -5 ? C_YELLOW : C_GREEN)));
+  drawTile(241, 144, 75, 48, "MUF", s.muf, C_WHITE);
+  setFont(&fonts::Font0, C_GREY, C_BG, D_TL);
+  lcd.drawString("Strong negative Bz and high K favor VHF aurora.", 6, 200);
+  lcd.drawString("Green = open or active, red = closed.", 6, 212);
+  footer("N0NBH hamqsl.com calculated VHF conditions");
+}
+
+// ---------- page 7: sun and moon ----------
+const char* phaseName(double e) {
+  if (e < 22.5 || e >= 337.5) return "New moon";
+  if (e < 67.5)  return "Waxing crescent";
+  if (e < 112.5) return "First quarter";
+  if (e < 157.5) return "Waxing gibbous";
+  if (e < 202.5) return "Full moon";
+  if (e < 247.5) return "Waning gibbous";
+  if (e < 292.5) return "Last quarter";
+  return "Waning crescent";
+}
+
+void drawMoonIcon(int cx, int cy, int r, double elong) {
+  // lit part drawn row by row: terminator x = r * cos(phase angle)
+  lcd.fillCircle(cx, cy, r, rgb(40, 40, 48));
+  double k = cos(elong * astro::D2R);   // +1 new, -1 full
+  bool waxing = elong < 180.0;
+  for (int dy = -r; dy <= r; dy++) {
+    int half = (int)sqrt((double)(r * r - dy * dy));
+    int term = (int)(k * half);
+    int x0, x1;
+    if (waxing) { x0 = term; x1 = half; }        // lit on the right
+    else        { x0 = -half; x1 = -term; }      // lit on the left
+    if (x1 > x0) lcd.drawFastHLine(cx + x0, cy + dy, x1 - x0, rgb(235, 235, 210));
+  }
+  lcd.drawCircle(cx, cy, r, C_GREY);
+}
+
+void sunMoonRow(int x, int y, const char* label, const String& val, uint16_t bg) {
+  setFont(&fonts::Font2, C_GREY, bg, D_TL);
+  lcd.drawString(label, x, y);
+  setFont(&fonts::Font2, C_WHITE, bg, D_TR);
+  lcd.drawString(val, x + 142, y);
+}
+
+void drawSunMoon() {
+  lock(); Astro a = astroData; unlock();
+  lcd.fillRoundRect(4, 26, 154, 196, 6, C_PANEL);
+  lcd.fillRoundRect(162, 26, 154, 196, 6, C_PANEL);
+  setFont(&fonts::Font2, C_YELLOW, C_PANEL, D_TL);
+  lcd.drawString("SUN", 12, 31);
+  setFont(&fonts::Font2, rgb(220, 220, 220), C_PANEL, D_TL);
+  lcd.drawString("MOON", 170, 31);
+  if (!a.valid) {
+    setFont(&fonts::Font2, C_GREY, C_PANEL, D_MC);
+    lcd.drawString("Calculating...", 160, 120);
+    footer("Waiting for time sync");
+    return;
+  }
+  char buf[24];
+  int y = 54;
+  sunMoonRow(10, y, "Civil dawn", fmtLocal(a.civDawn, false), C_PANEL); y += 20;
+  sunMoonRow(10, y, "Sunrise", fmtLocal(a.sunRise, false), C_PANEL); y += 20;
+  sunMoonRow(10, y, "Solar noon", fmtLocal(a.sunNoon, false), C_PANEL); y += 20;
+  sunMoonRow(10, y, "Sunset", fmtLocal(a.sunSet, false), C_PANEL); y += 20;
+  sunMoonRow(10, y, "Civil dusk", fmtLocal(a.civDusk, false), C_PANEL); y += 20;
+  snprintf(buf, sizeof(buf), "%.0f", a.sunAz);  sunMoonRow(10, y, "Azimuth", buf, C_PANEL); y += 20;
+  snprintf(buf, sizeof(buf), "%.0f", a.sunEl);  sunMoonRow(10, y, "Elevation", buf, C_PANEL);
+
+  drawMoonIcon(290, 40, 11, a.moonElong);
+  setFont(&fonts::Font0, C_WHITE, C_PANEL, D_TL);
+  lcd.drawString(phaseName(a.moonElong), 170, 50);
+  y = 64;
+  snprintf(buf, sizeof(buf), "%.0f%%", a.moonIllum * 100); sunMoonRow(168, y, "Lit", buf, C_PANEL); y += 20;
+  snprintf(buf, sizeof(buf), "%.1f d", a.moonElong / 360.0 * 29.53); sunMoonRow(168, y, "Age", buf, C_PANEL); y += 20;
+  sunMoonRow(168, y, "Moonrise", fmtLocal(a.moonRise, false), C_PANEL); y += 20;
+  sunMoonRow(168, y, "Moonset", fmtLocal(a.moonSet, false), C_PANEL); y += 20;
+  snprintf(buf, sizeof(buf), "%.0f", a.moonAz); sunMoonRow(168, y, "Azimuth", buf, C_PANEL); y += 20;
+  snprintf(buf, sizeof(buf), "%.0f", a.moonEl); sunMoonRow(168, y, "Elevation", buf, C_PANEL); y += 20;
+  snprintf(buf, sizeof(buf), "%.0f km", a.moonDist); sunMoonRow(168, y, "Distance", buf, C_PANEL);
+  lcd.fillRect(168, 204, 142, 12, C_PANEL);
+  setFont(&fonts::Font0, a.moonEl > 0 ? C_GREEN : C_GREY, C_PANEL, D_TL);
+  lcd.drawString(a.moonEl > 0 ? "EME: moon is up" : "EME: moon is down", 170, 207);
+  footer(String(GRID) + "  local times  -  moon position approx +/-0.3 deg");
+}
+
+// ---------- page 8: weather ----------
+void drawWeather() {
+  lock(); Wx w = wx; unlock();
+  if (!w.valid) {
+    setFont(&fonts::Font2, C_GREY, C_BG, D_MC);
+    lcd.drawString("Loading weather...", 160, 120);
+    footer("Open-Meteo.com");
+    return;
+  }
+  char buf[32];
+  lcd.fillRoundRect(4, 26, 312, 92, 6, C_PANEL);
+  snprintf(buf, sizeof(buf), "%.0f", w.temp);
+  setFont(&fonts::Font7, C_WHITE, C_PANEL, D_TL);
+  lcd.drawString(buf, 14, 36);
+  int tw = lcd.textWidth(buf);
+  lcd.drawCircle(20 + tw, 40, 3, C_WHITE);
+  setFont(&fonts::Font4, C_WHITE, C_PANEL, D_TL);
+  lcd.drawString("F", 26 + tw, 36);
+  setFont(&fonts::Font2, C_CYAN, C_PANEL, D_TL);
+  lcd.drawString(wmoText(w.code), 14, 92);
+
+  int x = 170, y = 34;
+  setFont(&fonts::Font2, C_GREY, C_PANEL, D_TL);
+  lcd.drawString("Feels like", x, y);
+  lcd.drawString("Humidity", x, y + 20);
+  lcd.drawString("Wind", x, y + 40);
+  lcd.drawString("Pressure", x, y + 60);
+  setFont(&fonts::Font2, C_WHITE, C_PANEL, D_TR);
+  snprintf(buf, sizeof(buf), "%.0f""F", w.feels); lcd.drawString(buf, 308, y);
+  snprintf(buf, sizeof(buf), "%.0f%%", w.hum);        lcd.drawString(buf, 308, y + 20);
+  snprintf(buf, sizeof(buf), "%s %.0f mph", compass16(w.wdir), w.wind); lcd.drawString(buf, 308, y + 40);
+  snprintf(buf, sizeof(buf), "%.2f in", w.press);     lcd.drawString(buf, 308, y + 60);
+
+  static const char* DAYS[7] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
+  for (int i = 0; i < 4; i++) {
+    int bx = 4 + i * 79, bw = 75, by = 124, bh = 100;
+    lcd.fillRoundRect(bx, by, bw, bh, 6, C_PANEL);
+    const char* dn = i == 0 ? "TODAY" : (w.dWday[i] >= 0 ? DAYS[w.dWday[i]] : "--");
+    setFont(&fonts::Font2, C_GREY, C_PANEL, D_TC);
+    lcd.drawString(dn, bx + bw / 2, by + 6);
+    setFont(&fonts::Font2, C_CYAN, C_PANEL, D_TC);
+    lcd.drawString(wmoShort(w.dCode[i]), bx + bw / 2, by + 26);
+    snprintf(buf, sizeof(buf), "%.0f", w.dMax[i]);
+    setFont(&fonts::Font4, C_ORANGE, C_PANEL, D_TC);
+    lcd.drawString(buf, bx + bw / 2, by + 46);
+    snprintf(buf, sizeof(buf), "%.0f", w.dMin[i]);
+    setFont(&fonts::Font2, C_CYAN, C_PANEL, D_TC);
+    lcd.drawString(buf, bx + bw / 2, by + 72);
+    snprintf(buf, sizeof(buf), "Rain %d%%", w.dPop[i]);
+    setFont(&fonts::Font0, C_GREY, C_PANEL, D_TC);
+    lcd.drawString(buf, bx + bw / 2, by + 89);
+  }
+  footer("Open-Meteo.com  " + String(LOCAL_NAME) + " (" + GRID + ")");
+}
+
+// ---------- page 9: satellites ----------
+void drawSats() {
+  lock(); Sats s = sats; unlock();
+  char buf[64];
+  lcd.fillRoundRect(4, 26, 312, 40, 6, C_PANEL);
+  if (s.issOk) {
+    bool up = s.issEl > 0;
+    setFont(&fonts::Font2, up ? C_GREEN : C_CYAN, C_PANEL, D_TL);
+    lcd.drawString(up ? "ISS is ABOVE YOUR HORIZON" : "ISS right now", 12, 30);
+    snprintf(buf, sizeof(buf), "%.1f%c %.1f%c   alt %.0f km   az %.0f el %.0f",
+             fabs(s.issLat), s.issLat >= 0 ? 'N' : 'S', fabs(s.issLon), s.issLon >= 0 ? 'E' : 'W',
+             s.issAlt, s.issAz, s.issEl);
+    setFont(&fonts::Font0, C_WHITE, C_PANEL, D_TL);
+    lcd.drawString(buf, 12, 50);
+  } else {
+    setFont(&fonts::Font2, C_GREY, C_PANEL, D_TL);
+    lcd.drawString(s.tleOk ? "Calculating ISS position..." : "Loading orbit data...", 12, 38);
+  }
+
+  const int cols[5] = {8, 70, 170, 222, 270};
+  const char* heads[5] = {"SAT", "NEXT PASS", "MAX EL", "AOS AZ", "MINS"};
+  setFont(&fonts::Font0, C_GREY, C_BG, D_TL);
+  for (int i = 0; i < 5; i++) lcd.drawString(heads[i], cols[i], 74);
+  lcd.drawFastHLine(4, 84, 312, C_LINE);
+  time_t now = time(nullptr);
+  for (int i = 0; i < NUM_SATS; i++) {
+    int y = 90 + i * 26;
+    if (i % 2) lcd.fillRect(2, y - 3, 316, 24, C_PANEL);
+    uint16_t bg = (i % 2) ? C_PANEL : C_BG;
+    setFont(&fonts::Font2, C_CYAN, bg, D_TL);
+    lcd.drawString(SAT_NAMES[i], cols[0], y);
+    SatPass& p = s.pass[i];
+    if (!p.has) {
+      setFont(&fonts::Font2, C_DIM, bg, D_TL);
+      lcd.drawString(s.tleOk ? "no pass found" : "--", cols[1], y);
+      continue;
+    }
+    bool nowUp = p.aos <= now && now <= p.los;
+    setFont(&fonts::Font2, nowUp ? C_GREEN : C_WHITE, bg, D_TL);
+    if (nowUp) lcd.drawString("UP NOW", cols[1], y);
+    else {
+      struct tm a, n; localtime_r(&p.aos, &a); localtime_r(&now, &n);
+      lcd.drawString(fmtLocal(p.aos, a.tm_yday != n.tm_yday), cols[1], y);
+    }
+    snprintf(buf, sizeof(buf), "%.0f", p.maxEl);
+    setFont(&fonts::Font2, p.maxEl >= 45 ? C_GREEN : (p.maxEl >= 20 ? C_YELLOW : C_GREY), bg, D_TL);
+    lcd.drawString(buf, cols[2], y);
+    snprintf(buf, sizeof(buf), "%.0f", p.azAos);
+    setFont(&fonts::Font2, C_WHITE, bg, D_TL);
+    lcd.drawString(buf, cols[3], y);
+    snprintf(buf, sizeof(buf), "%ld", (long)((p.los - p.aos) / 60));
+    lcd.drawString(buf, cols[4], y);
+  }
+  footer(s.tleOk ? "CelesTrak orbits, loaded " + fmtLocal(s.tleAt, false) + "   passes above 5 deg"
+                 : String("Waiting for CelesTrak orbit data..."));
+}
+
+void drawPage() {
+  switch (page) {
+    case P_MAIN:    drawMain(); break;
+    case P_SPACE:   drawSpace(); break;
+    case P_MAP:     drawMap(); break;
+    case P_POTA:    drawPota(); break;
+    case P_DX:      drawDx(); break;
+    case P_VHF:     drawVhf(); break;
+    case P_SUNMOON: drawSunMoon(); break;
+    case P_WX:      drawWeather(); break;
+    case P_SATS:    drawSats(); break;
+  }
+}
+
+void fullRedraw() {
+  drawHeader();
+  clearBody();
+  drawPage();
+  drawnPage = page;
+  drawnVersion = pageVersion[page];
+  lastPeriodicDraw = millis();
+}
+
+void drawMessage(const String& l1, const String& l2, const String& l3) {
+  lcd.fillScreen(C_BG);
+  lcd.fillRect(0, 0, 320, 22, C_HEADER);
+  setFont(&fonts::Font2, C_WHITE, C_HEADER, D_ML);
+  lcd.drawString(String(CALLSIGN) + "  HAM SHACK", 6, 11);
+  setFont(&fonts::Font2, C_WHITE, C_BG, D_MC);
+  lcd.drawString(l1, 160, 90);
+  lcd.setTextColor(C_CYAN, C_BG);
+  lcd.drawString(l2, 160, 120);
+  lcd.setTextColor(C_GREY, C_BG);
+  lcd.drawString(l3, 160, 150);
+}
+
+// =================================================================
+//                          INPUT
+// =================================================================
+
+void goPage(int p) {
+  page = (p + NUM_PAGES) % NUM_PAGES;
+  fullRedraw();
+}
+
+void checkTouch() {
+  static bool down = false;
+  static int x0 = 0, y0 = 0, xLast = 0, yLast = 0, upCount = 0;
+  static uint32_t t0 = 0;
+  int32_t x, y;
+  bool touched = lcd.getTouch(&x, &y);
+  if (touched) {
+    upCount = 0;
+    if (!down) { down = true; x0 = x; y0 = y; t0 = millis(); }
+    xLast = x; yLast = y;
+    lastTouchMs = millis();
+  } else if (down) {
+    if (++upCount < 3) return;          // debounce release
+    down = false;
+    uint32_t held = millis() - t0;
+    if (held < 30) return;              // ignore noise
+    int dx = xLast - x0, dy = yLast - y0;
+    bool swipeH = abs(dx) > 50 && abs(dx) >= abs(dy);
+    bool swipeV = abs(dy) > 40 && abs(dy) > abs(dx);
+    if (page == P_POTA && !swipeH && potaTouch(x0, y0, dy, swipeV)) return;
+    if (swipeH) goPage(dx < 0 ? page + 1 : page - 1);   // swipe left = next, right = previous
+    else if (!swipeV) goPage(page + 1);                 // tap = next
+  }
+}
+
+void checkButton() {
+  if (digitalRead(PIN_BOOT) != LOW) return;
+  uint32_t t0 = millis();
+  while (digitalRead(PIN_BOOT) == LOW) {
+    if (millis() - t0 > 5000) {
+      drawMessage("Forgetting Wi-Fi...", "Restarting into setup", "");
+      WiFiManager wm;
+      wm.resetSettings();
+      delay(1500);
+      ESP.restart();
+    }
+    delay(20);
+  }
+  if (millis() - t0 > 50) {
+    screenMode = (screenMode + 1) & 3;
+    prefs.putUChar("mode", screenMode);
+    applyScreenMode();
+    fullRedraw();
+  }
+}
+
+const char* resetReasonText() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON:  return "power on";
+    case ESP_RST_SW:       return "restart";
+    case ESP_RST_PANIC:    return "CRASH (panic)";
+    case ESP_RST_INT_WDT:  return "CRASH (interrupt watchdog)";
+    case ESP_RST_TASK_WDT: return "CRASH (task watchdog)";
+    case ESP_RST_WDT:      return "CRASH (watchdog)";
+    case ESP_RST_BROWNOUT: return "LOW POWER (brownout)";
+    case ESP_RST_EXT:      return "reset button";
+    default:               return "other";
+  }
+}
+
+// startup screen: HR4NT emblem with a status line under it
+void drawBoot(const String& status) {
+  static bool logoDrawn = false;
+  if (!logoDrawn) {
+    lcd.fillScreen(C_BG);
+    lcd.drawJpg(LOGO_JPG, sizeof(LOGO_JPG), 58, 4);
+    logoDrawn = true;
+  }
+  lcd.fillRect(0, 210, 320, 30, C_BG);
+  setFont(&fonts::Font2, C_CYAN, C_BG, D_MC);
+  lcd.drawString(status, 160, 220);
+  setFont(&fonts::Font0, C_DIM, C_BG, D_MC);
+  lcd.drawString(String(CALLSIGN) + "  " + bootNote, 160, 233);
+}
+
+void onPortalStart(WiFiManager*) {
+  drawMessage("Wi-Fi setup: on your phone, join", SETUP_AP, "then pick your home network");
+}
+
+// =================================================================
+//                          MAIN
+// =================================================================
+
+void setup() {
+  Serial.begin(115200);
+  ledsOff();
+  pinMode(PIN_BOOT, INPUT_PULLUP);
+  dataLock = xSemaphoreCreateMutex();
+
+  prefs.begin("hamdisp", false);
+  screenMode = prefs.getUChar("mode", 0);
+  potaBand = prefs.getUChar("potaBand", 0) % 6;
+  potaMode = prefs.getUChar("potaMode", 0) % 4;
+  if (prefs.getString("fw", "") != FW_VERSION) {
+    prefs.putString("fw", FW_VERSION);
+    prefs.putUInt("crashes", 0);
+    prefs.putString("lastwhy", "");
+  }
+
+  lcd.init();
+  applyScreenMode();
+  lcd.setBrightness(255);
+  clockSpr.setColorDepth(16);
+  clockSpr.createSprite(140, 28);
+
+  // remember how the last restart happened, so a crash can be reported
+  String why = resetReasonText();
+  uint32_t crashes = prefs.getUInt("crashes", 0);
+  if (why.startsWith("CRASH") || why.startsWith("LOW")) {
+    crashes++;
+    prefs.putUInt("crashes", crashes);
+    prefs.putString("lastwhy", why);
+  }
+  bootNote = String("v") + FW_VERSION + "  last restart: " + why;
+  drawBoot("Connecting to Wi-Fi...");
+  uint32_t logoShown = millis();
+
+  WiFiManager wm;
+  wm.setAPCallback(onPortalStart);
+  wm.setConfigPortalTimeout(0);
+  wm.setTitle("KI5NPL Ham Display");
+  if (!wm.autoConnect(SETUP_AP)) ESP.restart();
+
+  configTzTime(TZ_INFO, "pool.ntp.org", "time.nist.gov");
+  disableCore0WDT();   // long orbit math runs on core 0; WiFi still has priority
+  while (millis() - logoShown < 1500) delay(20);   // let the emblem be seen
+  drawBoot("Connected - getting data...");
+
+  xTaskCreatePinnedToCore(fetchTask, "fetch", 24576, nullptr, 1, nullptr, 0);
+
+  // give the first fetch a moment so page 1 is not empty
+  uint32_t t = millis();
+  while (millis() - t < 8000 && !lastHamqslOk) delay(100);
+  lastTouchMs = millis();
+  fullRedraw();
+}
+
+void loop() {
+  checkButton();
+  checkTouch();
+
+  // back to page 1 after a while without touches
+  if (page != P_MAIN && millis() - lastTouchMs > IDLE_RETURN_MS) goPage(P_MAIN);
+
+  // new data for the page on screen
+  if (pageVersion[page] != drawnVersion) {
+    bool live = (page == P_SATS || page == P_DX);
+    if (!live || millis() - lastPeriodicDraw > 5000) {
+      drawnVersion = pageVersion[page];
+      if (page == P_MAIN) { drawPage(); }
+      else if (page != P_MAP) { clearBody(); drawPage(); lastPeriodicDraw = millis(); }
+    }
+  }
+
+  // clocks and periodic refreshes
+  time_t now = time(nullptr);
+  struct tm t;
+  localtime_r(&now, &t);
+  if (t.tm_sec != lastSec) {
+    lastSec = t.tm_sec;
+    if (page == P_MAIN) drawClocks();
+    if (t.tm_min != lastMin) {
+      lastMin = t.tm_min;
+      drawHeaderClock();
+      if (page == P_SUNMOON) { clearBody(); drawPage(); }
+    }
+  }
+  if (page == P_MAP && millis() - lastPeriodicDraw > 5UL * 60UL * 1000UL) {
+    drawPage();
+    lastPeriodicDraw = millis();
+  }
+  delay(15);
+}

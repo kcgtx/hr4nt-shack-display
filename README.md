@@ -1,2 +1,55 @@
-# hr4nt-shack-display
-Touchscreen ham radio shack display for the $15 ESP32 Cheap Yellow Display. Space weather, band conditions, POTA, DX cluster, satellites, and greyline map. One-click install, no software needed.
+# HR4NT Shack Display
+
+A touchscreen ham radio shack display for the ESP32-2432S028R "Cheap Yellow Display," a board that costs about $15. A project of [Ham Radio for Non-Techies](https://hamradiofornontechies.com).
+
+> **Status:** early development. The firmware still has one station's callsign, grid and time zone set in the code. A setup page and a one-click browser installer are coming next.
+
+## What it shows
+
+Nine touch pages. Tap or swipe left for the next page, swipe right for the previous one. After 3 minutes idle the display returns to page 1.
+
+1. **Main:** UTC and local clocks, SFI, sunspot number, A and K index, X-ray class, and HF band conditions
+2. **Space weather:** NOAA R/S/G scales, Bz, and a 6-hour X-ray graph
+3. **Gray line map:** day/night terminator with your station marked
+4. **POTA spots:** filter by band (80/40/20/15/10 m) and mode (SSB/CW/DATA), and scroll the list
+5. **DX cluster:** live spots over telnet
+6. **VHF conditions**
+7. **Sun and moon:** rise, set, and position
+8. **Weather:** from Open-Meteo
+9. **Satellites:** next passes for ISS, SO-50, RS-44, AO-7, and IO-117
+
+BOOT button: a short press cycles screen invert and rotation. Hold it for 5 seconds to clear the saved Wi-Fi.
+
+## Hardware
+
+- ESP32-2432S028R ("Cheap Yellow Display"), resistive touch, the "R" model
+- Micro USB cable
+- No SD card needed
+
+Most boards use the ILI9341 screen driver. If yours shows only a white screen, it uses the ST7789. Set `SCREEN_TYPE` to 2 in `HamDisplay.ino` and rebuild.
+
+## Building from source
+
+Arduino IDE or arduino-cli, with:
+
+| Item | Version |
+|---|---|
+| ESP32 Arduino core | 3.0.7 |
+| LovyanGFX | 1.2.0 |
+| WiFiManager (tzapu) | 2.0.17 |
+| ArduinoJson | 7.2.1 |
+| Sgp4 (Hopperpop) | latest |
+
+Board: **ESP32 Dev Module**. Partition scheme: **Huge APP (3MB No OTA/1MB SPIFFS)**.
+
+```
+arduino-cli compile --fqbn esp32:esp32:esp32:PartitionScheme=huge_app firmware/HamDisplay
+```
+
+## Data sources
+
+HamQSL (N0NBH) solar and band data, NOAA Space Weather Prediction Center, POTA API, DX cluster telnet nodes, CelesTrak orbital elements, and Open-Meteo. Each service's own terms apply.
+
+## License
+
+GPL-3.0. See [LICENSE](LICENSE).
