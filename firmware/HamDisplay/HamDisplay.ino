@@ -1,5 +1,5 @@
 /*
-  KI5NPL Ham Shack Display  v1.2.1
+  HR4NT Shack Display  v1.3.0
   Board: ESP32-2432S028R "Cheap Yellow Display" (CYD), 2.8" 320x240, resistive touch
 
   Pages (tap the screen = next page, swipe left/right = next/previous):
@@ -36,6 +36,8 @@
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <WiFiManager.h>
+#include <WebServer.h>
+#include <ESPmDNS.h>
 #include <Preferences.h>
 #include <ArduinoJson.h>
 #include <Sgp4.h>
@@ -48,25 +50,48 @@
 #include "landmask.h"
 #include "logo_jpg.h"
 
-static const char* FW_VERSION = "1.2.1";
-static const char* CALLSIGN   = "KI5NPL";
-static const char* GRID       = "EL29fo";
-static const double SITE_LAT  = 29.6042;     // center of EL29fo
-static const double SITE_LON  = -95.5417;
-static const char* TZ_INFO    = "CST6CDT,M3.2.0,M11.1.0";   // US Central
-static const char* LOCAL_NAME = "HOUSTON";
-static const char* SETUP_AP   = "KI5NPL-Display-Setup";
+static const char* FW_VERSION = "1.3.0";
+static const char* SETUP_AP   = "HR4NT-Display-Setup";
+static const char* MDNS_NAME  = "hamdisplay";
+
+// ---- station settings: entered by the owner on the settings page, kept in flash ----
+static char   CALLSIGN[12]   = "";
+static char   GRID[8]        = "";
+static char   LOCAL_NAME[14] = "LOCAL";
+static double SITE_LAT = 0, SITE_LON = 0;
+static int    tzIndex  = -1;
+static bool   metric   = false;
+static bool   configured = false;
+
+struct TzChoice { const char* label; const char* posix; };
+static const TzChoice TZS[] = {
+  {"US Eastern",                "EST5EDT,M3.2.0,M11.1.0"},
+  {"US Central",                "CST6CDT,M3.2.0,M11.1.0"},
+  {"US Mountain",               "MST7MDT,M3.2.0,M11.1.0"},
+  {"Arizona (no DST)",          "MST7"},
+  {"US Pacific",                "PST8PDT,M3.2.0,M11.1.0"},
+  {"Alaska",                    "AKST9AKDT,M3.2.0,M11.1.0"},
+  {"Hawaii",                    "HST10"},
+  {"Puerto Rico / USVI",        "AST4"},
+  {"Canada Atlantic",           "AST4ADT,M3.2.0,M11.1.0"},
+  {"Newfoundland",              "NST3:30NDT,M3.2.0,M11.1.0"},
+  {"UK / Ireland",              "GMT0BST,M3.5.0/1,M10.5.0"},
+  {"Central Europe",            "CET-1CEST,M3.5.0,M10.5.0/3"},
+  {"Eastern Europe",            "EET-2EEST,M3.5.0/3,M10.5.0/4"},
+  {"India",                     "IST-5:30"},
+  {"Japan",                     "JST-9"},
+  {"Australia East (Sydney)",   "AEST-10AEDT,M10.1.0,M4.1.0/3"},
+  {"Australia (Queensland)",    "AEST-10"},
+  {"New Zealand",               "NZST-12NZDT,M9.5.0,M4.1.0/3"},
+  {"UTC only",                  "UTC0"},
+};
+static const int NUM_TZ = sizeof(TZS) / sizeof(TZS[0]);
 
 static const char* URL_HAMQSL  = "https://www.hamqsl.com/solarxml.php";
 static const char* URL_SCALES  = "https://services.swpc.noaa.gov/products/noaa-scales.json";
 static const char* URL_XRAY    = "https://services.swpc.noaa.gov/json/goes/primary/xrays-6-hour.json";
 static const char* URL_POTA    = "https://api.pota.app/spot/activator";
 static const char* URL_TLE     = "https://celestrak.org/NORAD/elements/gp.php?GROUP=amateur&FORMAT=tle";
-static const char* URL_WX      = "https://api.open-meteo.com/v1/forecast?latitude=29.604&longitude=-95.542"
-                                 "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,"
-                                 "wind_speed_10m,wind_direction_10m,pressure_msl"
-                                 "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
-                                 "&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=America%2FChicago&forecast_days=4";
 
 struct ClusterHost { const char* host; uint16_t port; };
 static const ClusterHost CLUSTERS[] = { {"dxc.ve7cc.net", 23}, {"dxc.nc7j.com", 7373} };
@@ -386,7 +411,7 @@ bool beginHttps(HTTPClient& http, WiFiClientSecure& client, const char* url) {
   http.setTimeout(15000);
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   if (!http.begin(client, url)) return false;
-  http.setUserAgent(String(CALLSIGN) + "-CYD-HamDisplay/" + FW_VERSION);
+  http.setUserAgent(String("HR4NT-ShackDisplay/") + FW_VERSION + " (" + CALLSIGN + ")");
   return true;
 }
 
@@ -548,7 +573,15 @@ bool fetchPota() {
 
 bool fetchWeather() {
   WiFiClientSecure client; HTTPClient http;
-  if (!beginHttps(http, client, URL_WX)) return false;
+  char url[420];
+  snprintf(url, sizeof(url),
+           "https://api.open-meteo.com/v1/forecast?latitude=%.3f&longitude=%.3f"
+           "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,"
+           "wind_speed_10m,wind_direction_10m,pressure_msl"
+           "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
+           "&temperature_unit=%s&wind_speed_unit=%s&timezone=auto&forecast_days=4",
+           SITE_LAT, SITE_LON, metric ? "celsius" : "fahrenheit", metric ? "kmh" : "mph");
+  if (!beginHttps(http, client, url)) return false;
   if (http.GET() != 200) { http.end(); return false; }
   JsonDocument doc;
   DeserializationError err = deserializeJson(doc, http.getStream());
@@ -563,7 +596,8 @@ bool fetchWeather() {
   w.hum = c["relative_humidity_2m"] | 0.0f;
   w.wind = c["wind_speed_10m"] | 0.0f;
   w.wdir = c["wind_direction_10m"] | 0;
-  w.press = (c["pressure_msl"] | 0.0f) * 0.02953f;   // hPa -> inHg
+  w.press = c["pressure_msl"] | 0.0f;                // hPa
+  if (!metric) w.press *= 0.02953f;                  // -> inHg
   w.code = c["weather_code"] | 0;
   for (int i = 0; i < 4; i++) {
     w.dCode[i] = d["weather_code"][i] | 0;
@@ -1362,7 +1396,7 @@ void drawWeather() {
   int tw = lcd.textWidth(buf);
   lcd.drawCircle(20 + tw, 40, 3, C_WHITE);
   setFont(&fonts::Font4, C_WHITE, C_PANEL, D_TL);
-  lcd.drawString("F", 26 + tw, 36);
+  lcd.drawString(metric ? "C" : "F", 26 + tw, 36);
   setFont(&fonts::Font2, C_CYAN, C_PANEL, D_TL);
   lcd.drawString(wmoText(w.code), 14, 92);
 
@@ -1373,10 +1407,12 @@ void drawWeather() {
   lcd.drawString("Wind", x, y + 40);
   lcd.drawString("Pressure", x, y + 60);
   setFont(&fonts::Font2, C_WHITE, C_PANEL, D_TR);
-  snprintf(buf, sizeof(buf), "%.0f""F", w.feels); lcd.drawString(buf, 308, y);
+  snprintf(buf, sizeof(buf), "%.0f%s", w.feels, metric ? "C" : "F"); lcd.drawString(buf, 308, y);
   snprintf(buf, sizeof(buf), "%.0f%%", w.hum);        lcd.drawString(buf, 308, y + 20);
-  snprintf(buf, sizeof(buf), "%s %.0f mph", compass16(w.wdir), w.wind); lcd.drawString(buf, 308, y + 40);
-  snprintf(buf, sizeof(buf), "%.2f in", w.press);     lcd.drawString(buf, 308, y + 60);
+  snprintf(buf, sizeof(buf), "%s %.0f %s", compass16(w.wdir), w.wind, metric ? "km/h" : "mph"); lcd.drawString(buf, 308, y + 40);
+  if (metric) snprintf(buf, sizeof(buf), "%.0f hPa", w.press);
+  else        snprintf(buf, sizeof(buf), "%.2f in", w.press);
+  lcd.drawString(buf, 308, y + 60);
 
   static const char* DAYS[7] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
   for (int i = 0; i < 4; i++) {
@@ -1484,13 +1520,189 @@ void drawMessage(const String& l1, const String& l2, const String& l3) {
   lcd.fillScreen(C_BG);
   lcd.fillRect(0, 0, 320, 22, C_HEADER);
   setFont(&fonts::Font2, C_WHITE, C_HEADER, D_ML);
-  lcd.drawString(String(CALLSIGN) + "  HAM SHACK", 6, 11);
+  lcd.drawString(String(configured ? CALLSIGN : "HR4NT") + "  SHACK DISPLAY", 6, 11);
   setFont(&fonts::Font2, C_WHITE, C_BG, D_MC);
   lcd.drawString(l1, 160, 90);
   lcd.setTextColor(C_CYAN, C_BG);
   lcd.drawString(l2, 160, 120);
   lcd.setTextColor(C_GREY, C_BG);
   lcd.drawString(l3, 160, 150);
+}
+
+
+// =================================================================
+//                    STATION SETTINGS + WEB PAGE
+// =================================================================
+
+WebServer server(80);
+bool settingsShown = false;          // QR settings screen is on the display
+
+// Maidenhead grid (4 or 6 characters) to the latitude/longitude of its center
+bool gridToLatLon(const char* g, double& lat, double& lon) {
+  size_t n = strlen(g);
+  if (n != 4 && n != 6) return false;
+  char a = toupper(g[0]), b = toupper(g[1]);
+  if (a < 'A' || a > 'R' || b < 'A' || b > 'R') return false;
+  if (!isdigit(g[2]) || !isdigit(g[3])) return false;
+  lon = (a - 'A') * 20.0 - 180.0 + (g[2] - '0') * 2.0;
+  lat = (b - 'A') * 10.0 - 90.0 + (g[3] - '0') * 1.0;
+  if (n == 4) { lon += 1.0; lat += 0.5; return true; }
+  char c = tolower(g[4]), d = tolower(g[5]);
+  if (c < 'a' || c > 'x' || d < 'a' || d > 'x') return false;
+  lon += (c - 'a') * (5.0 / 60.0) + 2.5 / 60.0;
+  lat += (d - 'a') * (2.5 / 60.0) + 1.25 / 60.0;
+  return true;
+}
+
+// grid in its standard form: AB12 or AB12cd
+String normalGrid(String g) {
+  g.trim();
+  String o;
+  for (size_t i = 0; i < g.length(); i++) o += (i < 2) ? (char)toupper(g[i]) : (i < 4 ? g[i] : (char)tolower(g[i]));
+  return o;
+}
+
+bool validCall(const String& c) {
+  if (c.length() < 3 || c.length() > 10) return false;
+  bool digit = false;
+  for (size_t i = 0; i < c.length(); i++) {
+    char ch = c[i];
+    if (isdigit(ch)) digit = true;
+    else if (!(isupper(ch) || ch == '/')) return false;
+  }
+  return digit;
+}
+
+void loadSettings() {
+  String c = prefs.getString("call", ""), g = prefs.getString("grid", ""), pl = prefs.getString("place", "");
+  tzIndex = prefs.getInt("tz", -1);
+  metric = prefs.getBool("metric", false);
+  double la, lo;
+  configured = validCall(c) && gridToLatLon(g.c_str(), la, lo) && tzIndex >= 0 && tzIndex < NUM_TZ;
+  if (!configured) return;
+  strlcpy(CALLSIGN, c.c_str(), sizeof(CALLSIGN));
+  strlcpy(GRID, g.c_str(), sizeof(GRID));
+  strlcpy(LOCAL_NAME, pl.length() ? pl.c_str() : "LOCAL", sizeof(LOCAL_NAME));
+  SITE_LAT = la; SITE_LON = lo;
+}
+
+String htmlEsc(const String& in) {
+  String o;
+  for (size_t i = 0; i < in.length(); i++) {
+    char ch = in[i];
+    if (ch == '&') o += F("&amp;"); else if (ch == '<') o += F("&lt;");
+    else if (ch == '>') o += F("&gt;"); else if (ch == '"') o += F("&quot;");
+    else o += ch;
+  }
+  return o;
+}
+
+String settingsUrl() { return "http://" + WiFi.localIP().toString() + "/"; }
+
+static const char PAGE_HEAD[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HR4NT Shack Display</title><style>
+body{margin:0;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;background:#f3f6fa;color:#1b2533}
+header{background:#0b3d6e;color:#fff;padding:18px 20px}header h1{margin:0;font-size:20px}
+header p{margin:4px 0 0;opacity:.85;font-size:14px}
+main{max-width:520px;margin:0 auto;padding:16px}
+.card{background:#fff;border-radius:12px;padding:18px;box-shadow:0 1px 4px rgba(0,0,0,.08);margin-bottom:16px}
+label{display:block;font-weight:600;margin:14px 0 6px}label:first-child{margin-top:0}
+input,select{width:100%;box-sizing:border-box;font-size:17px;padding:11px;border:1px solid #b8c4d4;border-radius:8px;background:#fff}
+.hint{font-size:13px;color:#5a6779;margin-top:5px}
+.row{display:flex;gap:18px;margin-top:6px}.row label{font-weight:400;margin:0;display:flex;align-items:center;gap:6px}
+.row input{width:auto}
+button{width:100%;margin-top:20px;font-size:18px;font-weight:700;padding:14px;border:0;border-radius:10px;background:#e8731a;color:#fff}
+.err{background:#fdecea;color:#9b1c13;border-radius:8px;padding:12px;margin-bottom:14px}
+.ok{background:#e7f6ec;color:#17643a;border-radius:8px;padding:12px}
+footer{text-align:center;font-size:13px;color:#7a8595;padding:8px 0 24px}
+</style></head><body><header><h1>HR4NT Shack Display</h1><p>Station settings</p></header><main>)HTML";
+
+void sendSettingsPage(const String& err, const String& call, const String& grid, const String& place, int tz, bool met) {
+  String h = FPSTR(PAGE_HEAD);
+  h += F("<form class='card' method='post' action='/save'>");
+  if (err.length()) h += "<div class='err'>" + htmlEsc(err) + "</div>";
+  h += F("<label for='call'>Your callsign</label><input id='call' name='call' maxlength='10' autocapitalize='characters' autocomplete='off' required value='");
+  h += htmlEsc(call);
+  h += F("'><label for='grid'>Your grid square</label><input id='grid' name='grid' maxlength='6' autocomplete='off' required placeholder='EM12 or EM12kx' value='");
+  h += htmlEsc(grid);
+  h += F("'><div class='hint'>4 or 6 characters. Don't know it? Look up your address at <b>qrz.com/gridmapper</b>.</div>"
+         "<label for='tz'>Your time zone</label><select id='tz' name='tz' required><option value=''>Choose one...</option>");
+  for (int i = 0; i < NUM_TZ; i++) {
+    h += "<option value='" + String(i) + "'" + (i == tz ? " selected" : "") + ">" + TZS[i].label + "</option>";
+  }
+  h += F("</select><label for='place'>Name for your local clock</label><input id='place' name='place' maxlength='12' placeholder='DALLAS' value='");
+  h += htmlEsc(place);
+  h += F("'><div class='hint'>Shown above the local time. Up to 12 letters.</div><label>Weather units</label><div class='row'>");
+  h += String("<label><input type='radio' name='units' value='us'") + (met ? "" : " checked") + "> &deg;F, mph, inches</label>";
+  h += String("<label><input type='radio' name='units' value='metric'") + (met ? " checked" : "") + "> &deg;C, km/h, hPa</label>";
+  h += F("</div><button type='submit'>Save and restart</button></form>");
+  h += "<footer>Firmware " + String(FW_VERSION) + " &middot; hamradiofornontechies.com</footer></main></body></html>";
+  server.send(200, "text/html", h);
+}
+
+void handleRoot() {
+  sendSettingsPage("", CALLSIGN, GRID, configured ? String(LOCAL_NAME) : String(""), configured ? tzIndex : -1, metric);
+}
+
+void handleSave() {
+  String call = server.arg("call"); call.trim(); call.toUpperCase();
+  String grid = normalGrid(server.arg("grid"));
+  String place = server.arg("place"); place.trim(); place.toUpperCase();
+  int tz = server.arg("tz").length() ? server.arg("tz").toInt() : -1;
+  bool met = server.arg("units") == "metric";
+  double la, lo;
+  String err;
+  if (!validCall(call)) err = "That callsign doesn't look right. Use letters, numbers, and at most one slash.";
+  else if (!gridToLatLon(grid.c_str(), la, lo)) err = "The grid square should look like EM12 or EM12kx.";
+  else if (tz < 0 || tz >= NUM_TZ) err = "Please choose your time zone.";
+  if (err.length()) { sendSettingsPage(err, call, grid, place, tz, met); return; }
+
+  prefs.putString("call", call);
+  prefs.putString("grid", grid);
+  prefs.putString("place", place.substring(0, 12));
+  prefs.putInt("tz", tz);
+  prefs.putBool("metric", met);
+  String h = FPSTR(PAGE_HEAD);
+  h += "<div class='card ok'><b>Saved.</b> The display is restarting with your settings for " + htmlEsc(call) +
+       ". You can close this page.</div></main></body></html>";
+  server.send(200, "text/html", h);
+  delay(1500);
+  ESP.restart();
+}
+
+void startWebServer() {
+  if (MDNS.begin(MDNS_NAME)) MDNS.addService("http", "tcp", 80);
+  server.on("/", HTTP_GET, handleRoot);
+  server.on("/save", HTTP_POST, handleSave);
+  server.onNotFound([]() { server.sendHeader("Location", "/"); server.send(302, "text/plain", ""); });
+  server.begin();
+}
+
+// QR code and address for the settings page
+void drawSettingsScreen(bool firstRun) {
+  settingsShown = true;
+  lcd.fillScreen(C_BG);
+  lcd.fillRect(0, 0, 320, 22, C_HEADER);
+  setFont(&fonts::Font2, C_WHITE, C_HEADER, D_ML);
+  lcd.drawString(firstRun ? "ALMOST DONE - STATION SETUP" : "SETTINGS", 6, 11);
+  String url = settingsUrl();
+  lcd.fillRect(8, 32, 148, 148, C_WHITE);
+  lcd.qrcode(url, 12, 36, 140, 3);
+  setFont(&fonts::Font2, C_WHITE, C_BG, D_TL);
+  lcd.drawString("Scan with your phone", 166, 40);
+  lcd.drawString("camera, or open:", 166, 58);
+  setFont(&fonts::Font2, C_CYAN, C_BG, D_TL);
+  lcd.drawString(url.substring(7), 166, 82);
+  setFont(&fonts::Font0, C_GREY, C_BG, D_TL);
+  lcd.drawString(String("or http://") + MDNS_NAME + ".local", 166, 104);
+  lcd.drawString("Your phone must be on the", 166, 124);
+  lcd.drawString("same Wi-Fi as this display.", 166, 136);
+  setFont(&fonts::Font2, C_ORANGE, C_BG, D_MC);
+  if (firstRun) lcd.drawString("Enter your callsign, grid, and time zone", 160, 200);
+  else          lcd.drawString("Tap the screen to go back", 160, 200);
+  setFont(&fonts::Font0, C_DIM, C_BG, D_MC);
+  lcd.drawString(String("v") + FW_VERSION, 160, 228);
 }
 
 // =================================================================
@@ -1519,6 +1731,8 @@ void checkTouch() {
     uint32_t held = millis() - t0;
     if (held < 30) return;              // ignore noise
     int dx = xLast - x0, dy = yLast - y0;
+    if (settingsShown) { settingsShown = false; fullRedraw(); return; }
+    if (held > 1500 && abs(dx) < 25 && abs(dy) < 25) { drawSettingsScreen(false); return; }
     bool swipeH = abs(dx) > 50 && abs(dx) >= abs(dy);
     bool swipeV = abs(dy) > 40 && abs(dy) > abs(dx);
     if (page == P_POTA && !swipeH && potaTouch(x0, y0, dy, swipeV)) return;
@@ -1544,7 +1758,8 @@ void checkButton() {
     screenMode = (screenMode + 1) & 3;
     prefs.putUChar("mode", screenMode);
     applyScreenMode();
-    fullRedraw();
+    if (settingsShown) drawSettingsScreen(!configured);
+    else fullRedraw();
   }
 }
 
@@ -1574,7 +1789,7 @@ void drawBoot(const String& status) {
   setFont(&fonts::Font2, C_CYAN, C_BG, D_MC);
   lcd.drawString(status, 160, 220);
   setFont(&fonts::Font0, C_DIM, C_BG, D_MC);
-  lcd.drawString(String(CALLSIGN) + "  " + bootNote, 160, 233);
+  lcd.drawString(String(configured ? CALLSIGN : "HR4NT") + "  " + bootNote, 160, 233);
 }
 
 void onPortalStart(WiFiManager*) {
@@ -1595,6 +1810,7 @@ void setup() {
   screenMode = prefs.getUChar("mode", 0);
   potaBand = prefs.getUChar("potaBand", 0) % 6;
   potaMode = prefs.getUChar("potaMode", 0) % 4;
+  loadSettings();
   if (prefs.getString("fw", "") != FW_VERSION) {
     prefs.putString("fw", FW_VERSION);
     prefs.putUInt("crashes", 0);
@@ -1622,10 +1838,16 @@ void setup() {
   WiFiManager wm;
   wm.setAPCallback(onPortalStart);
   wm.setConfigPortalTimeout(0);
-  wm.setTitle("KI5NPL Ham Display");
+  wm.setTitle("HR4NT Shack Display");
   if (!wm.autoConnect(SETUP_AP)) ESP.restart();
 
-  configTzTime(TZ_INFO, "pool.ntp.org", "time.nist.gov");
+  startWebServer();
+  if (!configured) {                 // first run: wait here until the owner saves settings
+    drawSettingsScreen(true);
+    for (;;) { server.handleClient(); checkButton(); delay(5); }
+  }
+
+  configTzTime(TZS[tzIndex].posix, "pool.ntp.org", "time.nist.gov");
   disableCore0WDT();   // long orbit math runs on core 0; WiFi still has priority
   while (millis() - logoShown < 1500) delay(20);   // let the emblem be seen
   drawBoot("Connected - getting data...");
@@ -1640,8 +1862,15 @@ void setup() {
 }
 
 void loop() {
+  server.handleClient();
   checkButton();
   checkTouch();
+
+  if (settingsShown) {                         // settings QR stays up until tapped or idle
+    if (millis() - lastTouchMs > IDLE_RETURN_MS) { settingsShown = false; goPage(P_MAIN); }
+    delay(15);
+    return;
+  }
 
   // back to page 1 after a while without touches
   if (page != P_MAIN && millis() - lastTouchMs > IDLE_RETURN_MS) goPage(P_MAIN);

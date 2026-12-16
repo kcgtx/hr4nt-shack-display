@@ -2,7 +2,15 @@
 
 A touchscreen ham radio shack display for the ESP32-2432S028R "Cheap Yellow Display," a board that costs about $15. A project of [Ham Radio for Non-Techies](https://hamradiofornontechies.com).
 
-> **Status:** early development. The firmware still has one station's callsign, grid and time zone set in the code. A setup page and a one-click browser installer are coming next.
+> **Status:** early development. A one-click browser installer is coming next.
+
+## First-time setup
+
+1. Power the display. On your phone, join the Wi-Fi network **HR4NT-Display-Setup** and pick your home network (2.4 GHz).
+2. The display then shows a QR code. Scan it with your phone camera, or type the address shown under it. Your phone has to be on the same Wi-Fi as the display.
+3. Enter your callsign, grid square, time zone, a name for your local clock, and your weather units. Tap **Save and restart**.
+
+To change settings later, touch and hold the screen for 2 seconds, then let go. The QR code comes back. Tap the screen to close it.
 
 ## What it shows
 
