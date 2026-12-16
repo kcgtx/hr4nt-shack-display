@@ -1,5 +1,5 @@
 /*
-  HR4NT Shack Display  v1.9.1
+  HR4NT Shack Display  v1.9.2
   Board: ESP32-2432S028R "Cheap Yellow Display" (CYD), 2.8" 320x240, resistive touch
 
   Pages (tap the screen = next page, swipe left/right = next/previous):
@@ -54,7 +54,7 @@
 #include "rootcas.h"
 #include "types.h"
 
-static const char* FW_VERSION = "1.9.1";
+static const char* FW_VERSION = "1.9.2";
 static const char* SETUP_AP   = "HR4NT-Display-Setup";
 static const char* MDNS_NAME  = "hamdisplay";
 
@@ -311,6 +311,12 @@ struct Astro {
 
 volatile uint32_t pageVersion[NUM_PAGES];   // bumped by the fetch task when data changes
 volatile bool lastHamqslOk = false;
+volatile int lastHttpCode = 0;              // result of the most recent download (200 = good)
+struct FeedStat { const char* name; time_t okAt; time_t failAt; int code; };
+FeedStat feedStats[] = {{"Solar data (N0NBH)", 0, 0, 0}, {"NOAA scales", 0, 0, 0}, {"NOAA X-ray", 0, 0, 0},
+                        {"POTA spots", 0, 0, 0}, {"Weather", 0, 0, 0}, {"Satellite orbits", 0, 0, 0}};
+volatile uint32_t fetchLoops = 0;           // shows the background download job is alive
+bool fetchTaskOk = false;
 
 // ---------------- UI state (main core only) ----------------
 uint8_t  screenMode = 0;      // bit0 = invert colors, bit1 = rotate 180
@@ -489,42 +495,62 @@ bool beginHttps(HTTPClient& http, WiFiClientSecure& client, const char* url) {
   return true;
 }
 
+// Reads the N0NBH XML a tag at a time as it arrives, so it needs almost no memory
+// (holding the whole ~10 KB file at once failed when memory was fragmented).
 bool fetchHamqsl() {
   WiFiClientSecure client; HTTPClient http;
   if (!beginHttps(http, client, URL_HAMQSL)) return false;
-  if (http.GET() != 200) { http.end(); return false; }
-  String xml = http.getString();
-  http.end();
-  if (xml.indexOf("<solardata>") < 0) return false;
-
-  Solar s;
-  s.sfi = tagValue(xml, "solarflux");
-  s.ssn = tagValue(xml, "sunspots");
-  s.aIdx = tagValue(xml, "aindex");
-  s.kIdx = tagValue(xml, "kindex");
-  s.xray = tagValue(xml, "xray");
-  s.wind = tagValue(xml, "solarwind");
-  s.geomag = tagValue(xml, "geomagfield");
-  s.noise = tagValue(xml, "signalnoise");
-  s.updated = tagValue(xml, "updated");
-  s.bz = tagValue(xml, "magneticfield");
-  s.proton = tagValue(xml, "protonflux");
-  s.electron = tagValue(xml, "electonflux");     // (sic) spelled this way in the feed
-  s.aurora = tagValue(xml, "aurora");
-  s.latdeg = tagValue(xml, "latdegree");
-  s.muf = tagValue(xml, "muf");
+  int code = http.GET(); lastHttpCode = code;
+  if (code != 200) { http.end(); return false; }
+  Stream& st = http.getStream();
+  st.setTimeout(8000);
   static const char* BANDS[4] = {"80m-40m", "30m-20m", "17m-15m", "12m-10m"};
-  for (int i = 0; i < 4; i++) {
-    s.day[i] = attrValue(xml, String("name=\"") + BANDS[i] + "\" time=\"day\">");
-    s.night[i] = attrValue(xml, String("name=\"") + BANDS[i] + "\" time=\"night\">");
+  Solar s;
+  bool seen = false, haveLt = false;
+  for (int guard = 0; guard < 600; guard++) {
+    if (!haveLt && !st.find('<')) break;
+    haveLt = false;
+    String tag = st.readStringUntil('>');
+    if (!tag.length()) break;
+    if (tag[0] == '/' || tag[0] == '?' || tag[0] == '!') continue;
+    String val = st.readStringUntil('<');      // text up to the next tag; its '<' is now used up
+    haveLt = true;
+    val.trim();
+    int sp = tag.indexOf(' ');
+    String name = sp < 0 ? tag : tag.substring(0, sp);
+    if (name == "solardata") seen = true;
+    else if (name == "solarflux") s.sfi = val;
+    else if (name == "sunspots") s.ssn = val;
+    else if (name == "aindex") s.aIdx = val;
+    else if (name == "kindex") s.kIdx = val;
+    else if (name == "xray") s.xray = val;
+    else if (name == "solarwind") s.wind = val;
+    else if (name == "geomagfield") s.geomag = val;
+    else if (name == "signalnoise") s.noise = val;
+    else if (name == "updated") s.updated = val;
+    else if (name == "magneticfield") s.bz = val;
+    else if (name == "protonflux") s.proton = val;
+    else if (name == "electonflux") s.electron = val;     // (sic) spelled this way in the feed
+    else if (name == "aurora") s.aurora = val;
+    else if (name == "latdegree") s.latdeg = val;
+    else if (name == "muf") s.muf = val;
+    else if (name == "band") {
+      bool day = tag.indexOf("time=\"day\"") >= 0;
+      for (int i = 0; i < 4; i++)
+        if (tag.indexOf(String("name=\"") + BANDS[i] + "\"") >= 0) { if (day) s.day[i] = val; else s.night[i] = val; }
+    } else if (name == "phenomenon") {
+      if (tag.indexOf("\"vhf-aurora\"") >= 0) s.vhfAurora = val;
+      else if (tag.indexOf("\"E-Skip\"") >= 0) {
+        if (tag.indexOf("\"north_america\"") >= 0) s.esNA = val;
+        else if (tag.indexOf("\"europe_6m\"") >= 0) s.esEU6 = val;
+        else if (tag.indexOf("\"europe_4m\"") >= 0) s.esEU4 = val;
+        else if (tag.indexOf("\"europe\"") >= 0) s.esEU = val;
+      }
+    }
   }
-  s.vhfAurora = attrValue(xml, "name=\"vhf-aurora\" location=\"northern_hemi\">");
-  s.esNA  = attrValue(xml, "name=\"E-Skip\" location=\"north_america\">");
-  s.esEU  = attrValue(xml, "name=\"E-Skip\" location=\"europe\">");
-  s.esEU6 = attrValue(xml, "name=\"E-Skip\" location=\"europe_6m\">");
-  s.esEU4 = attrValue(xml, "name=\"E-Skip\" location=\"europe_4m\">");
+  http.end();
+  if (!seen || !s.sfi.length()) { lastHttpCode = -100; return false; }   // -100: the file didn't read right
   s.valid = true;
-
   lock(); solar = s; unlock();
   bump(P_MAIN); bump(P_SPACE); bump(P_VHF);
   return true;
@@ -533,7 +559,8 @@ bool fetchHamqsl() {
 bool fetchScales() {
   WiFiClientSecure client; HTTPClient http;
   if (!beginHttps(http, client, URL_SCALES)) return false;
-  if (http.GET() != 200) { http.end(); return false; }
+  int code = http.GET(); lastHttpCode = code;
+  if (code != 200) { http.end(); return false; }
   JsonDocument filter;
   filter["0"] = true;
   JsonDocument doc;
@@ -563,7 +590,8 @@ bool fetchXray() {
   if (!timeOk()) return false;
   WiFiClientSecure client; HTTPClient http;
   if (!beginHttps(http, client, URL_XRAY)) return false;
-  if (http.GET() != 200) { http.end(); return false; }
+  int code = http.GET(); lastHttpCode = code;
+  if (code != 200) { http.end(); return false; }
   Stream& st = http.getStream();
   time_t now = time(nullptr);
   time_t start = now - 6 * 3600;
@@ -601,7 +629,8 @@ bool fetchXray() {
 bool fetchPota() {
   WiFiClientSecure client; HTTPClient http;
   if (!beginHttps(http, client, URL_POTA)) return false;
-  if (http.GET() != 200) { http.end(); return false; }
+  int code = http.GET(); lastHttpCode = code;
+  if (code != 200) { http.end(); return false; }
   Stream& st = http.getStream();
   JsonDocument filter;
   filter["activator"] = true; filter["frequency"] = true; filter["mode"] = true;
@@ -656,7 +685,8 @@ bool fetchWeather() {
            "&temperature_unit=%s&wind_speed_unit=%s&timezone=auto&forecast_days=4",
            SITE_LAT, SITE_LON, metric ? "celsius" : "fahrenheit", metric ? "kmh" : "mph");
   if (!beginHttps(http, client, url)) return false;
-  if (http.GET() != 200) { http.end(); return false; }
+  int code = http.GET(); lastHttpCode = code;
+  if (code != 200) { http.end(); return false; }
   JsonDocument doc;
   DeserializationError err = deserializeJson(doc, http.getStream());
   http.end();
@@ -695,7 +725,8 @@ bool sgpReady[NUM_SATS];
 bool fetchTle() {
   WiFiClientSecure client; HTTPClient http;
   if (!beginHttps(http, client, URL_TLE)) return false;
-  if (http.GET() != 200) { http.end(); return false; }
+  int code = http.GET(); lastHttpCode = code;
+  if (code != 200) { http.end(); return false; }
   Stream& st = http.getStream();
   st.setTimeout(5000);
   int found = 0;
@@ -1004,6 +1035,14 @@ void serviceUpdates(uint32_t now) {
   if (isNewer(latest, FW_VERSION) && (wantInstall || autoUpdate)) installUpdate();
 }
 
+// run one download and note how it went, for the Data status box on the settings page
+bool track(int i, bool ok) {
+  time_t now = time(nullptr);
+  if (ok) { feedStats[i].okAt = now; feedStats[i].code = 200; }
+  else    { feedStats[i].failAt = now; feedStats[i].code = lastHttpCode; }
+  return ok;
+}
+
 // a wait of "ms" plus up to 20% more, chosen at random, so displays spread their requests out
 uint32_t jitter(uint32_t ms) { return ms + esp_random() % (ms / 5 + 1); }
 
@@ -1034,16 +1073,17 @@ void fetchTask(void*) {
     }
     // on success wait the full interval; on failure try again sooner
     // N0NBH's solar data changes every few hours, so once an hour is plenty
-    if (due(nHam))   { bool ok = fetchHamqsl(); lastHamqslOk = ok; nHam = millis() + (ok ? jitter(60 * MIN) : jitter(10 * MIN)); bump(P_MAIN); }
-    if (due(nScale)) { nScale = millis() + (fetchScales() ? jitter(15 * MIN) : jitter(5 * MIN)); }
-    if (due(nXray))  { nXray  = millis() + (fetchXray()   ? jitter(10 * MIN) : jitter(5 * MIN)); }
-    if (due(nWx))    { nWx    = millis() + (fetchWeather() ? jitter(30 * MIN) : jitter(10 * MIN)); }
-    if (due(nTle))   { nTle   = millis() + (fetchTle()    ? jitter(720 * MIN) : jitter(30 * MIN)); tPass = 0; }
+    if (due(nHam))   { lastHttpCode = -1; bool ok = track(0, fetchHamqsl()); lastHamqslOk = ok; nHam = millis() + (ok ? jitter(60 * MIN) : jitter(10 * MIN)); bump(P_MAIN); }
+    if (due(nScale)) { nScale = millis() + (track(1, (lastHttpCode = -1, fetchScales())) ? jitter(15 * MIN) : jitter(5 * MIN)); }
+    if (due(nXray))  { nXray  = millis() + (track(2, (lastHttpCode = -1, fetchXray())) ? jitter(10 * MIN) : jitter(5 * MIN)); }
+    if (due(nWx))    { nWx    = millis() + (track(4, (lastHttpCode = -1, fetchWeather())) ? jitter(30 * MIN) : jitter(10 * MIN)); }
+    if (due(nTle))   { nTle   = millis() + (track(5, (lastHttpCode = -1, fetchTle())) ? jitter(720 * MIN) : jitter(30 * MIN)); tPass = 0; }
     // POTA: every 2 minutes while the POTA page is on screen, every 15 minutes otherwise
     bool potaOpen = (page == P_POTA);
     if (potaOpen && lastPotaOk && millis() - lastPotaOk > 2 * MIN && !due(nPota) && nPota - millis() > 2 * MIN) nPota = millis();
     if (due(nPota)) {
-      bool ok = fetchPota();
+      lastHttpCode = -1;
+      bool ok = track(3, fetchPota());
       if (ok) lastPotaOk = millis();
       bool watching = watchList.length() && (alertMask & 1);
       nPota = millis() + (ok ? (potaOpen ? jitter(2 * MIN) : (watching ? jitter(5 * MIN) : jitter(15 * MIN))) : jitter(2 * MIN));
@@ -1056,6 +1096,7 @@ void fetchTask(void*) {
     serviceCluster();
     serviceUpdates(millis());
     guardMemory();
+    fetchLoops++;
     vTaskDelay(pdMS_TO_TICKS(50));
   }
 }
@@ -2192,6 +2233,19 @@ void sendSettingsPage(const String& err, const String& call, const String& grid,
          "<label>Updates</label><div class='row'><label><input type='checkbox' name='autoupd' value='1'");
   if (autoUpdate) h += F(" checked");
   h += F("> Install new versions automatically</label></div><button type='submit'>Save and restart</button></form>");
+  h += F("<div class='card'><label style='margin-top:0'>Data status</label>");
+  if (!fetchTaskOk) h += F("<div class='err'>The background download job did not start. Restart the display.</div>");
+  for (auto& f : feedStats) {
+    String line = String(f.name) + ": ";
+    if (f.okAt && f.okAt >= f.failAt) line += "<span style='color:#17643a'>OK</span> " + fmtLocal(f.okAt, false);
+    else if (f.failAt) line += "<span style='color:#9b1c13'>failed</span> " + fmtLocal(f.failAt, false) + " (code " + String(f.code) + ")" +
+                               (f.okAt ? ", last OK " + fmtLocal(f.okAt, false) : String(""));
+    else line += "not tried yet";
+    h += "<div style='font-size:15px;margin:4px 0'>" + line + "</div>";
+  }
+  lock(); bool dxOn = dxc.connected; String dxHost = dxc.host; unlock();
+  h += "<div style='font-size:15px;margin:4px 0'>DX cluster: " + String(dxOn ? "connected to " + htmlEsc(dxHost) : String("not connected (it connects while the DX page is in use)")) + "</div>";
+  h += "<div class='hint'>Background job cycles: " + String(fetchLoops) + "</div></div>";
   h += F("<div class='card'><label style='margin-top:0'>Try the alerts</label><div class='hint'>Shows a sample alert on the display and plays its chime, even during quiet hours.</div>"
          "<form method='post' action='/testalert'><button type='submit' style='background:#0b3d6e'>Test alert</button></form></div>");
   h += F("<div class='card'><label style='margin-top:0'>Light sensor</label>");
@@ -2539,7 +2593,7 @@ void setup() {
   while (millis() - logoShown < 1500) delay(20);   // let the emblem be seen
   drawBoot("Connected - getting data...");
 
-  xTaskCreatePinnedToCore(fetchTask, "fetch", 24576, nullptr, 1, nullptr, 0);
+  fetchTaskOk = xTaskCreatePinnedToCore(fetchTask, "fetch", 24576, nullptr, 1, nullptr, 0) == pdPASS;
 
   // give the first fetch a moment so page 1 is not empty
   uint32_t t = millis();
