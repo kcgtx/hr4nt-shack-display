@@ -1,5 +1,5 @@
 /*
-  HR4NT Shack Display  v1.5.0
+  HR4NT Shack Display  v1.6.0
   Board: ESP32-2432S028R "Cheap Yellow Display" (CYD), 2.8" 320x240, resistive touch
 
   Pages (tap the screen = next page, swipe left/right = next/previous):
@@ -53,7 +53,7 @@
 #include "logo_jpg.h"
 #include "rootcas.h"
 
-static const char* FW_VERSION = "1.5.0";
+static const char* FW_VERSION = "1.6.0";
 static const char* SETUP_AP   = "HR4NT-Display-Setup";
 static const char* MDNS_NAME  = "hamdisplay";
 
@@ -191,27 +191,57 @@ public:
   }
 };
 
-LGFX lcd;
-LGFX_Sprite clockSpr(&lcd);
+LGFX hw;                    // the physical screen
+LGFX_Sprite lcd(&hw);       // full-screen canvas: every page is drawn here, then sent in one go
+bool canvasOk = false;
+bool canvasDirty = false;   // something was drawn since the last send
+int  slideDir = 0;          // +1 new page slides in from the right, -1 from the left
 Preferences prefs;
 SemaphoreHandle_t dataLock;
 
-// ---------------- colors (RGB565) ----------------
-constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) {
+// ---------------- colors ----------------
+// Colors are slots in the canvas palette. A theme fills the slots, so changing
+// the theme recolors every page without touching the drawing code.
+enum : uint16_t {
+  C_BG, C_HEADER, C_PANEL, C_LINE, C_WHITE, C_GREY, C_DIM, C_GREEN, C_YELLOW, C_ORANGE, C_RED, C_CYAN,
+  C_DOT, C_MOONTXT, C_MOONDARK, C_MOONLIT,
+  C_SEA0, C_SEA1, C_SEA2, C_SEA3, C_LAND0, C_LAND1, C_LAND2, C_LAND3,
+  NUM_COLORS
+};
+struct RGB { uint8_t r, g, b; };
+struct Theme { const char* name; RGB c[NUM_COLORS]; };
+static const Theme THEMES[] = {
+  {"Classic blue", {
+    {8,10,16}, {10,74,216}, {28,30,40}, {60,64,80}, {255,255,255}, {165,165,165}, {100,104,116},
+    {52,252,52}, {255,224,0}, {255,140,0}, {255,64,64}, {90,240,255},
+    {150,180,255}, {220,220,220}, {40,40,48}, {235,235,210},
+    {36,100,180}, {110,90,150}, {26,40,96}, {8,16,48}, {96,150,64}, {160,130,80}, {46,66,36}, {22,36,22}}},
+  {"Gold and crimson", {
+    {6,5,6}, {128,14,24}, {30,22,18}, {96,70,30}, {255,244,226}, {205,178,130}, {128,110,84},
+    {90,232,120}, {255,206,48}, {255,150,30}, {255,70,70}, {255,196,64},
+    {255,200,120}, {230,220,200}, {44,38,34}, {240,232,205},
+    {40,84,140}, {120,84,120}, {28,36,80}, {10,14,40}, {104,140,60}, {170,128,70}, {48,62,32}, {24,32,20}}},
+  {"Night red", {
+    {0,0,0}, {96,0,0}, {28,0,0}, {70,0,0}, {255,70,60}, {190,40,36}, {120,20,20},
+    {255,110,90}, {255,90,70}, {230,60,50}, {255,40,40}, {255,80,70},
+    {170,40,40}, {200,50,46}, {40,0,0}, {220,60,56},
+    {70,0,0}, {90,10,10}, {40,0,0}, {16,0,0}, {130,20,20}, {150,30,30}, {64,6,6}, {30,0,0}}},
+};
+static const int NUM_THEMES = sizeof(THEMES) / sizeof(THEMES[0]);
+int themeIndex = 0;
+
+constexpr uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
   return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
 }
-const uint16_t C_BG      = rgb(8, 10, 16);
-const uint16_t C_HEADER  = rgb(10, 74, 216);
-const uint16_t C_PANEL   = rgb(28, 30, 40);
-const uint16_t C_LINE    = rgb(60, 64, 80);
-const uint16_t C_WHITE   = 0xFFFF;
-const uint16_t C_GREY    = rgb(165, 165, 165);
-const uint16_t C_DIM     = rgb(100, 104, 116);
-const uint16_t C_GREEN   = rgb(52, 252, 52);
-const uint16_t C_YELLOW  = rgb(255, 224, 0);
-const uint16_t C_ORANGE  = rgb(255, 140, 0);
-const uint16_t C_RED     = rgb(255, 64, 64);
-const uint16_t C_CYAN    = rgb(90, 240, 255);
+// a palette slot's real color, for the few things drawn straight on the screen
+uint16_t real(uint16_t c) { const RGB& v = THEMES[themeIndex].c[c]; return rgb565(v.r, v.g, v.b); }
+
+void applyTheme() {
+  for (int i = 0; i < NUM_COLORS; i++) {
+    const RGB& v = THEMES[themeIndex].c[i];
+    lcd.setPaletteColor(i, v.r, v.g, v.b);
+  }
+}
 
 // ---------------- shared data (guarded by dataLock) ----------------
 struct Solar {
@@ -398,8 +428,8 @@ void ledsOff() {
 }
 
 void applyScreenMode() {
-  lcd.invertDisplay(screenMode & 1);
-  lcd.setRotation((screenMode & 2) ? 3 : 1);
+  hw.invertDisplay(screenMode & 1);
+  hw.setRotation((screenMode & 2) ? 3 : 1);
 }
 
 // =================================================================
@@ -891,9 +921,13 @@ bool checkLatestVersion() {
   return true;
 }
 
+volatile bool loopParked = false;     // the display loop has stopped drawing on the canvas
 void installUpdate() {
   updPct = 0;
+  loopParked = false;
   updState = UPD_RUNNING;
+  for (int i = 0; i < 100 && !loopParked; i++) vTaskDelay(pdMS_TO_TICKS(20));
+  if (canvasOk) { canvasOk = false; lcd.deleteSprite(); }   // free ~77 KB for the download
   dxClient.stop();                    // free memory for the download
   WiFiClientSecure client;
   client.setCACert(GITHUB_ROOT_CAS);
@@ -908,8 +942,10 @@ void installUpdate() {
     ESP.restart();
   }
   setUpdNote("Update failed: " + httpUpdate.getLastErrorString());
-  updState = UPD_IDLE;
-  bump(page);
+  prefs.putString("updfail", httpUpdate.getLastErrorString());
+  // the canvas was freed; restarting is the cleanest way to get it back in one piece
+  vTaskDelay(pdMS_TO_TICKS(3000));
+  ESP.restart();
 }
 
 // checks 2-10 minutes after startup, then about once an hour; each display picks its own
@@ -990,12 +1026,14 @@ void drawHeaderClock() {
     time_t now = time(nullptr); struct tm u; gmtime_r(&now, &u);
     strftime(buf, sizeof(buf), "%H:%MZ", &u);
   }
+  canvasDirty = true;
   lcd.fillRect(176, 2, 54, 18, C_HEADER);
   setFont(&fonts::Font2, C_WHITE, C_HEADER, D_MR);
   lcd.drawString(buf, 228, 11);
 }
 
 void drawHeader() {
+  canvasDirty = true;
   lcd.fillRect(0, 0, 320, 22, C_HEADER);
   setFont(&fonts::Font2, C_WHITE, C_HEADER, D_ML);
   lcd.drawString(String(CALLSIGN) + "  " + PAGE_TITLES[page], 6, 11);
@@ -1003,7 +1041,7 @@ void drawHeader() {
   for (int i = 0; i < NUM_PAGES; i++) {
     int x = 242 + i * 9;
     if (i == page) lcd.fillCircle(x, 11, 3, C_WHITE);
-    else lcd.drawCircle(x, 11, 2, rgb(150, 180, 255));
+    else lcd.drawCircle(x, 11, 2, C_DOT);
   }
   // Wi-Fi dot
   bool up = WiFi.status() == WL_CONNECTED;
@@ -1011,9 +1049,22 @@ void drawHeader() {
   drawHeaderClock();
 }
 
-void clearBody() { lcd.fillRect(0, 22, 320, 218, C_BG); }
+// ---------- sending the canvas to the screen ----------
+void present() {
+  canvasDirty = false;
+  if (!canvasOk) return;
+  if (slideDir) {
+    static const int16_t STEPS[] = {232, 164, 110, 68, 36, 14, 3};
+    for (int16_t off : STEPS) { lcd.pushSprite(slideDir * off, 0); delay(4); }
+    slideDir = 0;
+  }
+  lcd.pushSprite(0, 0);
+}
+
+void clearBody() { lcd.fillRect(0, 22, 320, 218, C_BG); canvasDirty = true; }
 
 void footer(const String& txt, uint16_t col = C_DIM) {
+  canvasDirty = true;
   lcd.fillRect(0, 229, 320, 11, C_BG);
   setFont(&fonts::Font0, col, C_BG, D_TL);
   lcd.drawString(txt, 6, 230);
@@ -1031,13 +1082,12 @@ void drawClocks() {
   }
   const char* vals[2] = {u, l};
   const uint16_t cols[2] = {C_CYAN, C_WHITE};
+  canvasDirty = true;
   for (int i = 0; i < 2; i++) {
-    clockSpr.fillSprite(C_BG);
-    clockSpr.setFont(&fonts::Font4);
-    clockSpr.setTextColor(cols[i], C_BG);
-    clockSpr.setTextDatum(D_MC);
-    clockSpr.drawString(vals[i], 70, 14);
-    clockSpr.pushSprite(i == 0 ? 10 : 170, 37);
+    int x = i == 0 ? 10 : 170;
+    lcd.fillRect(x, 37, 140, 28, C_BG);
+    setFont(&fonts::Font4, cols[i], C_BG, D_MC);
+    lcd.drawString(vals[i], x + 70, 51);
   }
 }
 
@@ -1178,8 +1228,8 @@ void drawMap() {
     cosH[x] = cos((lon - sLon) * astro::D2R);
   }
   // colors: [sea, land] for day, civil twilight (gray line), nautical, night
-  const uint16_t sea[4]  = {rgb(36, 100, 180), rgb(110, 90, 150), rgb(26, 40, 96),  rgb(8, 16, 48)};
-  const uint16_t land[4] = {rgb(96, 150, 64),  rgb(160, 130, 80), rgb(46, 66, 36),  rgb(22, 36, 22)};
+  const uint16_t sea[4]  = {C_SEA0, C_SEA1, C_SEA2, C_SEA3};
+  const uint16_t land[4] = {C_LAND0, C_LAND1, C_LAND2, C_LAND3};
   const float T0 = 0.0f, T6 = -0.104528f, T12 = -0.207912f;   // sin(0), sin(-6), sin(-12)
 
   lcd.startWrite();
@@ -1207,7 +1257,7 @@ void drawMap() {
   auto px = [](double lon) { return (int)((lon + 180.0) / 360.0 * MAP_W); };
   auto py = [](double lat) { return MAP_Y + (int)((90.0 - lat) / 180.0 * MAP_H); };
   // moon, sun, and home
-  lcd.fillCircle(px(mLon), py(mLat), 4, rgb(220, 220, 220));
+  lcd.fillCircle(px(mLon), py(mLat), 4, C_MOONTXT);
   lcd.drawCircle(px(mLon), py(mLat), 4, C_BG);
   lcd.fillCircle(px(sLon), py(sLat), 6, C_YELLOW);
   lcd.drawCircle(px(sLon), py(sLat), 6, C_ORANGE);
@@ -1441,7 +1491,7 @@ const char* phaseName(double e) {
 
 void drawMoonIcon(int cx, int cy, int r, double elong) {
   // lit part drawn row by row: terminator x = r * cos(phase angle)
-  lcd.fillCircle(cx, cy, r, rgb(40, 40, 48));
+  lcd.fillCircle(cx, cy, r, C_MOONDARK);
   double k = cos(elong * astro::D2R);   // +1 new, -1 full
   bool waxing = elong < 180.0;
   for (int dy = -r; dy <= r; dy++) {
@@ -1450,7 +1500,7 @@ void drawMoonIcon(int cx, int cy, int r, double elong) {
     int x0, x1;
     if (waxing) { x0 = term; x1 = half; }        // lit on the right
     else        { x0 = -half; x1 = -term; }      // lit on the left
-    if (x1 > x0) lcd.drawFastHLine(cx + x0, cy + dy, x1 - x0, rgb(235, 235, 210));
+    if (x1 > x0) lcd.drawFastHLine(cx + x0, cy + dy, x1 - x0, C_MOONLIT);
   }
   lcd.drawCircle(cx, cy, r, C_GREY);
 }
@@ -1468,7 +1518,7 @@ void drawSunMoon() {
   lcd.fillRoundRect(162, 26, 154, 196, 6, C_PANEL);
   setFont(&fonts::Font2, C_YELLOW, C_PANEL, D_TL);
   lcd.drawString("SUN", 12, 31);
-  setFont(&fonts::Font2, rgb(220, 220, 220), C_PANEL, D_TL);
+  setFont(&fonts::Font2, C_MOONTXT, C_PANEL, D_TL);
   lcd.drawString("MOON", 170, 31);
   if (!a.valid) {
     setFont(&fonts::Font2, C_GREY, C_PANEL, D_MC);
@@ -1618,6 +1668,7 @@ void drawSats() {
 }
 
 void drawPage() {
+  canvasDirty = true;
   switch (page) {
     case P_MAIN:    drawMain(); break;
     case P_SPACE:   drawSpace(); break;
@@ -1651,6 +1702,7 @@ void drawMessage(const String& l1, const String& l2, const String& l3) {
   lcd.drawString(l2, 160, 120);
   lcd.setTextColor(C_GREY, C_BG);
   lcd.drawString(l3, 160, 150);
+  present();
 }
 
 
@@ -1702,6 +1754,7 @@ void loadSettings() {
   tzIndex = prefs.getInt("tz", -1);
   metric = prefs.getBool("metric", false);
   autoUpdate = prefs.getBool("autoupd", true);
+  { String f = prefs.getString("updfail", ""); if (f.length()) { updNote = "Last update failed: " + f; prefs.remove("updfail"); } }
   double la, lo;
   configured = validCall(c) && gridToLatLon(g.c_str(), la, lo) && tzIndex >= 0 && tzIndex < NUM_TZ;
   if (!configured) return;
@@ -1761,7 +1814,10 @@ void sendSettingsPage(const String& err, const String& call, const String& grid,
   h += F("'><div class='hint'>Shown above the local time. Up to 12 letters.</div><label>Weather units</label><div class='row'>");
   h += String("<label><input type='radio' name='units' value='us'") + (met ? "" : " checked") + "> &deg;F, mph, inches</label>";
   h += String("<label><input type='radio' name='units' value='metric'") + (met ? " checked" : "") + "> &deg;C, km/h, hPa</label>";
-  h += F("</div><label>Updates</label><div class='row'><label><input type='checkbox' name='autoupd' value='1'");
+  h += F("</div><label for='theme'>Display colors</label><select id='theme' name='theme'>");
+  for (int i = 0; i < NUM_THEMES; i++)
+    h += "<option value='" + String(i) + "'" + (i == themeIndex ? " selected" : "") + ">" + THEMES[i].name + "</option>";
+  h += F("</select><div class='hint'>Night red keeps your eyes adjusted to the dark.</div><label>Updates</label><div class='row'><label><input type='checkbox' name='autoupd' value='1'");
   if (autoUpdate) h += F(" checked");
   h += F("> Install new versions automatically</label></div><button type='submit'>Save and restart</button></form>");
   lock(); String latest = updLatest, note = updNote; unlock();
@@ -1774,7 +1830,10 @@ void sendSettingsPage(const String& err, const String& call, const String& grid,
   if (latest.length() && isNewer(latest, FW_VERSION) && updState != UPD_RUNNING)
     h += "<form method='post' action='/installupdate'><button type='submit'>Install " + htmlEsc(latest) + " now</button></form>";
   h += F("</div>");
-  h += "<footer>Firmware " + String(FW_VERSION) + " &middot; hamradiofornontechies.com</footer></main></body></html>";
+  h += "<footer>Firmware " + String(FW_VERSION) + " &middot; hamradiofornontechies.com<br>Memory free " +
+       String(ESP.getFreeHeap() / 1024) + " KB, lowest " + String(ESP.getMinFreeHeap() / 1024) + " KB, largest block " +
+       String(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) / 1024) + " KB" + (canvasOk ? "" : ", canvas FAILED") +
+       "</footer></main></body></html>";
   server.send(200, "text/html", h);
 }
 
@@ -1801,6 +1860,7 @@ void handleSave() {
   prefs.putInt("tz", tz);
   prefs.putBool("metric", met);
   prefs.putBool("autoupd", server.hasArg("autoupd"));
+  if (server.hasArg("theme")) prefs.putUChar("theme", server.arg("theme").toInt() % NUM_THEMES);
   String h = FPSTR(PAGE_HEAD);
   h += "<div class='card ok'><b>Saved.</b> The display is restarting with your settings for " + htmlEsc(call) +
        ". You can close this page.</div></main></body></html>";
@@ -1828,26 +1888,27 @@ void startWebServer() {
 
 
 int updShown = -1;
+// drawn straight on the screen: the canvas is freed during an update so the download has memory
 void drawUpdateScreen() {
   int& shown = updShown;
   int pct = updPct;
   if (shown < 0) {
-    lcd.fillScreen(C_BG);
-    lcd.fillRect(0, 0, 320, 22, C_HEADER);
-    setFont(&fonts::Font2, C_WHITE, C_HEADER, D_ML);
-    lcd.drawString("UPDATING", 6, 11);
-    setFont(&fonts::Font4, C_WHITE, C_BG, D_MC);
-    lcd.drawString("Installing update", 160, 80);
-    setFont(&fonts::Font2, C_ORANGE, C_BG, D_MC);
-    lcd.drawString("Please don't unplug the display", 160, 180);
-    lcd.drawRect(30, 115, 260, 24, C_GREY);
+    hw.fillScreen(real(C_BG));
+    hw.fillRect(0, 0, 320, 22, real(C_HEADER));
+    hw.setFont(&fonts::Font2); hw.setTextColor(real(C_WHITE), real(C_HEADER)); hw.setTextDatum(D_ML);
+    hw.drawString("UPDATING", 6, 11);
+    hw.setFont(&fonts::Font4); hw.setTextColor(real(C_WHITE), real(C_BG)); hw.setTextDatum(D_MC);
+    hw.drawString("Installing update", 160, 80);
+    hw.setFont(&fonts::Font2); hw.setTextColor(real(C_ORANGE), real(C_BG));
+    hw.drawString("Please don't unplug the display", 160, 180);
+    hw.drawRect(30, 115, 260, 24, real(C_GREY));
   }
   if (pct == shown) return;
   shown = pct;
-  lcd.fillRect(32, 117, 256 * pct / 100, 20, C_CYAN);
-  lcd.fillRect(120, 146, 80, 18, C_BG);
-  setFont(&fonts::Font2, C_WHITE, C_BG, D_MC);
-  lcd.drawString(updState == UPD_DONE ? String("Done - restarting") : String(pct) + "%", 160, 155);
+  hw.fillRect(32, 117, 256 * pct / 100, 20, real(C_CYAN));
+  hw.fillRect(110, 146, 100, 18, real(C_BG));
+  hw.setFont(&fonts::Font2); hw.setTextColor(real(C_WHITE), real(C_BG)); hw.setTextDatum(D_MC);
+  hw.drawString(updState == UPD_DONE ? String("Done - restarting") : String(pct) + "%", 160, 155);
 }
 
 // QR code and address for the settings page
@@ -1858,8 +1919,6 @@ void drawSettingsScreen(bool firstRun) {
   setFont(&fonts::Font2, C_WHITE, C_HEADER, D_ML);
   lcd.drawString(firstRun ? "ALMOST DONE - STATION SETUP" : "SETTINGS", 6, 11);
   String url = settingsUrl();
-  lcd.fillRect(8, 32, 148, 148, C_WHITE);
-  lcd.qrcode(url, 12, 36, 140, 3);
   setFont(&fonts::Font2, C_WHITE, C_BG, D_TL);
   lcd.drawString("Scan with your phone", 166, 40);
   lcd.drawString("camera, or open:", 166, 58);
@@ -1878,15 +1937,20 @@ void drawSettingsScreen(bool firstRun) {
   else          lcd.drawString("Tap the screen to go back", 160, 200);
   setFont(&fonts::Font0, C_DIM, C_BG, D_MC);
   lcd.drawString(String("v") + FW_VERSION, 160, 228);
+  present();
+  hw.fillRect(8, 32, 148, 148, TFT_WHITE);
+  hw.qrcode(url, 12, 36, 140, 3);
 }
 
 // =================================================================
 //                          INPUT
 // =================================================================
 
-void goPage(int p) {
+void goPage(int p, int slide = 0) {
   page = (p + NUM_PAGES) % NUM_PAGES;
   fullRedraw();
+  slideDir = slide;
+  present();
 }
 
 void checkTouch() {
@@ -1894,7 +1958,7 @@ void checkTouch() {
   static int x0 = 0, y0 = 0, xLast = 0, yLast = 0, upCount = 0;
   static uint32_t t0 = 0;
   int32_t x, y;
-  bool touched = lcd.getTouch(&x, &y);
+  bool touched = hw.getTouch(&x, &y);
   if (touched) {
     upCount = 0;
     if (!down) { down = true; x0 = x; y0 = y; t0 = millis(); }
@@ -1911,8 +1975,8 @@ void checkTouch() {
     bool swipeH = abs(dx) > 50 && abs(dx) >= abs(dy);
     bool swipeV = abs(dy) > 40 && abs(dy) > abs(dx);
     if (page == P_POTA && !swipeH && potaTouch(x0, y0, dy, swipeV)) return;
-    if (swipeH) goPage(dx < 0 ? page + 1 : page - 1);   // swipe left = next, right = previous
-    else if (!swipeV) goPage(page + 1);                 // tap = next
+    if (swipeH) goPage(dx < 0 ? page + 1 : page - 1, dx < 0 ? 1 : -1);   // swipe left = next, right = previous
+    else if (!swipeV) goPage(page + 1, 1);                               // tap = next
   }
 }
 
@@ -1956,15 +2020,15 @@ const char* resetReasonText() {
 void drawBoot(const String& status) {
   static bool logoDrawn = false;
   if (!logoDrawn) {
-    lcd.fillScreen(C_BG);
-    lcd.drawJpg(LOGO_JPG, sizeof(LOGO_JPG), 58, 4);
+    hw.fillScreen(real(C_BG));
+    hw.drawJpg(LOGO_JPG, sizeof(LOGO_JPG), 58, 4);
     logoDrawn = true;
   }
-  lcd.fillRect(0, 210, 320, 30, C_BG);
-  setFont(&fonts::Font2, C_CYAN, C_BG, D_MC);
-  lcd.drawString(status, 160, 220);
-  setFont(&fonts::Font0, C_DIM, C_BG, D_MC);
-  lcd.drawString(String(configured ? CALLSIGN : "HR4NT") + "  " + bootNote, 160, 233);
+  hw.fillRect(0, 210, 320, 30, real(C_BG));
+  hw.setFont(&fonts::Font2); hw.setTextColor(real(C_CYAN), real(C_BG)); hw.setTextDatum(D_MC);
+  hw.drawString(status, 160, 220);
+  hw.setFont(&fonts::Font0); hw.setTextColor(real(C_DIM), real(C_BG));
+  hw.drawString(String(configured ? CALLSIGN : "HR4NT") + "  " + bootNote, 160, 233);
 }
 
 bool portalRan = false;
@@ -1977,9 +2041,6 @@ void onPortalStart(WiFiManager*) {
   lcd.drawString("WI-FI SETUP", 6, 11);
   for (int i = 0; i < 2; i++) {
     int x = i == 0 ? 22 : 178;
-    lcd.fillRect(x, 48, 120, 120, C_WHITE);
-    if (i == 0) lcd.qrcode(String("WIFI:T:nopass;S:") + SETUP_AP + ";;", x + 4, 52, 112, 3);
-    else        lcd.qrcode("http://192.168.4.1/", x + 4, 52, 112, 3);
     setFont(&fonts::Font2, C_ORANGE, C_BG, D_MC);
     lcd.drawString(i == 0 ? "1. Join this Wi-Fi" : "2. Open setup page", x + 60, 36);
   }
@@ -1988,6 +2049,13 @@ void onPortalStart(WiFiManager*) {
   lcd.drawString("then open 192.168.4.1 in your browser", 160, 204);
   setFont(&fonts::Font0, C_GREY, C_BG, D_MC);
   lcd.drawString("Pick your 2.4 GHz home network, enter its password", 160, 226);
+  present();
+  for (int i = 0; i < 2; i++) {
+    int x = i == 0 ? 22 : 178;
+    hw.fillRect(x, 48, 120, 120, TFT_WHITE);
+    if (i == 0) hw.qrcode(String("WIFI:T:nopass;S:") + SETUP_AP + ";;", x + 4, 52, 112, 3);
+    else        hw.qrcode("http://192.168.4.1/", x + 4, 52, 112, 3);
+  }
 }
 
 // =================================================================
@@ -2011,11 +2079,15 @@ void setup() {
     prefs.putString("lastwhy", "");
   }
 
-  lcd.init();
+  hw.init();
   applyScreenMode();
-  lcd.setBrightness(255);
-  clockSpr.setColorDepth(16);
-  clockSpr.createSprite(140, 28);
+  hw.setBrightness(255);
+  // the canvas is allocated first, while memory is still in one piece
+  lcd.setColorDepth(8);
+  canvasOk = lcd.createSprite(320, 240) != nullptr && lcd.createPalette();
+  themeIndex = prefs.getUChar("theme", 0) % NUM_THEMES;
+  if (canvasOk) applyTheme();
+  else Serial.println("Canvas allocation failed");
 
   // remember how the last restart happened, so a crash can be reported
   String why = resetReasonText();
@@ -2065,7 +2137,7 @@ void loop() {
   server.handleClient();
   confirmFirmwareIfStable();
   static bool wasUpdating = false;
-  if (updState != UPD_IDLE) { wasUpdating = true; drawUpdateScreen(); delay(50); return; }
+  if (updState != UPD_IDLE) { wasUpdating = true; loopParked = true; drawUpdateScreen(); delay(50); return; }
   if (wasUpdating) { wasUpdating = false; updShown = -1; settingsShown = false; fullRedraw(); }
   checkButton();
   checkTouch();
@@ -2106,5 +2178,6 @@ void loop() {
     drawPage();
     lastPeriodicDraw = millis();
   }
+  if (canvasDirty) present();
   delay(15);
 }
