@@ -1,6 +1,6 @@
 {
   "name": "HR4NT Shack Display",
-  "version": "1.4.2",
+  "version": "1.4.3",
   "new_install_prompt_erase": true,
   "builds": [
     {

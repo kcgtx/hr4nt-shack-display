@@ -1,5 +1,5 @@
 /*
-  HR4NT Shack Display  v1.4.2
+  HR4NT Shack Display  v1.4.3
   Board: ESP32-2432S028R "Cheap Yellow Display" (CYD), 2.8" 320x240, resistive touch
 
   Pages (tap the screen = next page, swipe left/right = next/previous):
@@ -53,7 +53,7 @@
 #include "logo_jpg.h"
 #include "rootcas.h"
 
-static const char* FW_VERSION = "1.4.2";
+static const char* FW_VERSION = "1.4.3";
 static const char* SETUP_AP   = "HR4NT-Display-Setup";
 static const char* MDNS_NAME  = "hamdisplay";
 
@@ -900,15 +900,14 @@ void installUpdate() {
   bump(page);
 }
 
+// checks 2-10 minutes after startup, then about once an hour; each display picks its own
+// random times so thousands of them never ask GitHub at the same moment
 void serviceUpdates(uint32_t now) {
-  static uint32_t tCheck = 0;
-  static bool checkedOnce = false;
-  const uint32_t DAY = 24UL * 3600UL * 1000UL;
-  bool due = (!checkedOnce && now > 120000UL) || (checkedOnce && now - tCheck > DAY);
-  if (!due && !updCheckRequested && !updInstallRequested) return;
+  static uint32_t nextCheck = 120000UL + esp_random() % 480000UL;
+  if ((int32_t)(now - nextCheck) < 0 && !updCheckRequested && !updInstallRequested) return;
   bool wantInstall = updInstallRequested;
   updCheckRequested = updInstallRequested = false;
-  tCheck = now; checkedOnce = true;
+  nextCheck = now + 3000000UL + esp_random() % 1200000UL;    // 50 to 70 minutes
   if (!checkLatestVersion()) return;
   lock(); String latest = updLatest; unlock();
   if (isNewer(latest, FW_VERSION) && (wantInstall || autoUpdate)) installUpdate();
@@ -1844,8 +1843,12 @@ void drawSettingsScreen(bool firstRun) {
   lcd.drawString(url.substring(7), 166, 82);
   setFont(&fonts::Font0, C_GREY, C_BG, D_TL);
   lcd.drawString(String("or http://") + MDNS_NAME + ".local", 166, 104);
-  lcd.drawString("Your phone must be on the", 166, 124);
-  lcd.drawString("same Wi-Fi as this display.", 166, 136);
+  lcd.drawString("Your phone must be on", 166, 124);
+  lcd.drawString("the same Wi-Fi network:", 166, 136);
+  setFont(&fonts::Font2, C_WHITE, C_BG, D_TL);
+  String ssid = WiFi.SSID();
+  if (ssid.length() > 18) ssid = ssid.substring(0, 17) + "~";
+  lcd.drawString(ssid, 166, 152);
   setFont(&fonts::Font2, C_ORANGE, C_BG, D_MC);
   if (firstRun) lcd.drawString("Enter your callsign, grid, and time zone", 160, 200);
   else          lcd.drawString("Tap the screen to go back", 160, 200);

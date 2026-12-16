@@ -14,7 +14,7 @@ To change settings later, touch and hold the screen for 2 seconds, then let go. 
 
 ## Updates
 
-The display checks GitHub for a new version 2 minutes after it starts and then once a day. With **Install new versions automatically** on (the default), it downloads and installs the update by itself. You can also check and install from the settings page. Downloads are verified over HTTPS. If a new version fails to start and run for a minute, the display goes back to the previous version on its own.
+The display checks GitHub for a new version a few minutes after it starts and then about once an hour, at a random time for each display. With **Install new versions automatically** on (the default), it downloads and installs the update by itself. You can also check and install from the settings page. Downloads are verified over HTTPS. If a new version fails to start and run for a minute, the display goes back to the previous version on its own.
 
 ## Making a release
 
