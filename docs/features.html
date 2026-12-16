@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Everything Your Ham Shack Display Does, Explained in Plain English | HR4NT Shack Display</title>
+<meta name="description" content="A plain-English guide to every page, number, and feature on the HR4NT Shack Display: solar flux, K index, band conditions, gray line, POTA, DX cluster, satellites, band predictions, alerts, and more.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <img src="logo.jpg" alt="Ham Radio for Non-Techies emblem">
+    <div>
+      <h1>Everything your display does, in plain English</h1>
+      <p>Every page, every number, and every setting, explained without the jargon. Keep this page handy the first few weeks, and the numbers on your display will start to mean something every time you glance at it.</p>
+      <a class="btn" href="index.html">Back to the installer</a>
+    </div>
+  </div>
+</header>
+
+<section>
+  <div class="wrap">
+    <h2>Jump to a topic</h2>
+    <p class="lead">The display has ten pages. Tap the screen or swipe left to go forward, and swipe right to go back.</p>
+    <nav class="toc">
+      <a href="#main">1. Clocks and conditions</a>
+      <a href="#space">2. Space weather</a>
+      <a href="#map">3. Gray line map</a>
+      <a href="#predict">4. Band predictions</a>
+      <a href="#pota">5. POTA spots</a>
+      <a href="#dx">6. DX cluster</a>
+      <a href="#vhf">7. VHF conditions</a>
+      <a href="#sunmoon">8. Sun and moon</a>
+      <a href="#weather">9. Weather</a>
+      <a href="#sats">10. Satellites</a>
+      <a href="#alerts">Alerts</a>
+      <a href="#settings">Settings</a>
+      <a href="#updates">Updates</a>
+      <a href="#privacy">Your privacy</a>
+    </nav>
+  </div>
+</section>
+
+<section class="alt" id="main">
+  <div class="wrap prose">
+    <h2>1. Clocks and conditions</h2>
+    <p>Your home page, and the one the display returns to after three minutes without a touch. It answers the question every ham asks before turning the radio on: how are the bands today?</p>
+
+    <h3>The two clocks</h3>
+    <p>The left clock is <b>UTC</b>, the worldwide time every ham uses in logs and on the air so nobody has to convert time zones. The right clock is your local time, labeled with the name you chose in settings. Both set themselves over the internet, so they're accurate to the second.</p>
+
+    <div class="term"><b class="name">SFI: Solar Flux Index (the left gauge)</b>
+      How much energy the sun is putting out, measured every day by a radio telescope in Canada. More energy charges up the upper atmosphere, and a charged-up upper atmosphere bends radio signals back to earth over longer distances. Higher is better, especially for 20 meters and up.
+      <div class="scale"><span class="r">Under 90: POOR</span><span class="y">90 to 149: FAIR</span><span class="g">150 and up: GOOD</span></div>
+    </div>
+
+    <div class="term"><b class="name">K index (the right gauge)</b>
+      How shaken up the earth's magnetic field is right now, on a scale of 0 to 9, updated every three hours. A calm field lets signals travel cleanly. A disturbed field scatters and absorbs them, which hits long-distance paths and the higher bands hardest. Lower is better.
+      <div class="scale"><span class="g">0 to 2: QUIET</span><span class="y">3: UNSETTLED</span><span class="o">4: ACTIVE</span><span class="r">5 and up: STORM</span></div>
+    </div>
+
+    <div class="term"><b class="name">SSN: Sunspot number</b>
+      A count of the dark spots on the sun. More sunspots usually means a stronger sun and better high bands. It rises and falls over an 11-year cycle.
+    </div>
+
+    <div class="term"><b class="name">A index</b>
+      Like the K index, but averaged over the whole day. Under 10 is a quiet day (green). Over 30 means the day was stormy (red).
+    </div>
+
+    <div class="term"><b class="name">X-ray</b>
+      The strength of X-rays coming from the sun. The letter is what matters: A and B are calm, C is a little active, <b>M</b> is a strong solar flare, and <b>X</b> is a major one. M and X flares can wipe out the bands on the daylight side of the earth for minutes to hours. This is called a radio blackout. If the bands suddenly go silent at midday, check this number.
+    </div>
+
+    <h3>The band table</h3>
+    <p>Good, Fair, or Poor for each pair of bands, once for daytime and once for nighttime. These ratings come from N0NBH's widely used solar data service. Lower bands (80 and 40 meters) usually do better at night. Higher bands (15, 12, and 10 meters) need daylight and a strong sun.</p>
+    <p>The small line under the table shows the geomagnetic field in words, the expected background <b>noise</b> in S-units (S0 is silent, S5 means weak stations will be hard to hear), and the <b>solar wind</b> speed. A faster wind, roughly 500 km/s and up, often stirs up the magnetic field.</p>
+  </div>
+</section>
+
+<section id="space">
+  <div class="wrap prose">
+    <h2>2. Space weather</h2>
+    <p>The official space weather picture from NOAA, the U.S. government agency that watches the sun.</p>
+
+    <div class="term"><b class="name">The R, S, and G scales</b>
+      NOAA rates three kinds of space storms from 1 (minor) to 5 (extreme), the same way hurricanes get categories. 0 means nothing is happening.
+      <ul>
+        <li><b>R: Radio blackouts.</b> Caused by solar flares. Fades out signals on the daylight side of the earth.</li>
+        <li><b>S: Solar radiation storms.</b> Energetic particles from the sun. Mostly hurts signals that cross the North or South Pole regions.</li>
+        <li><b>G: Geomagnetic storms.</b> The earth's magnetic field gets shaken. Makes the high bands noisy and unreliable, but can bring aurora and unusual openings on 6 meters.</li>
+      </ul>
+    </div>
+
+    <div class="term"><b class="name">Bz</b>
+      The direction of the magnetic field carried by the solar wind. When it points <b>south</b> (a negative number), it connects with the earth's field and lets solar energy pour in, which is how storms start. A number that stays below -10 for a while is a warning sign (red). Positive or near zero is calm.
+    </div>
+
+    <div class="term"><b class="name">The X-ray graph</b>
+      The last six hours of solar X-rays. A sudden spike is a solar flare. If the line climbs into the red zone, expect the daytime bands to fade out for a while.
+    </div>
+  </div>
+</section>
+
+<section class="alt" id="map">
+  <div class="wrap prose">
+    <h2>3. Gray line map</h2>
+    <p>A world map showing where it's daytime and where it's night right now, with your station marked in red. The sun and moon show where each is directly overhead.</p>
+    <div class="term"><b class="name">What's the gray line?</b>
+      The ring around the earth where it's sunrise or sunset. Along that line, the lower layer of the atmosphere that soaks up signals has faded, while the higher layer that bends signals back to earth is still strong. That makes it a great time for long-distance contacts, especially on 80 and 40 meters. When you're on the gray line and so is a faraway place, try calling them.
+    </div>
+  </div>
+</section>
+
+<section id="predict">
+  <div class="wrap prose">
+    <h2>4. Band predictions</h2>
+    <p>This page answers "where can I talk right now?" For seven regions of the world, it shows which bands should be open from your station: green for open, yellow for fringe (might work, might not), and dark for closed.</p>
+    <p>Under each region's name, one line tells you what's coming: how long the best band should stay open ("15m until 1:50p"), or, if nothing is open, when the next band should open ("20m opens 5:10p"). Times are in your local time.</p>
+    <div class="term"><b class="name">How it works</b>
+      For every path, the display estimates the <b>MUF</b> (maximum usable frequency): the highest frequency the upper atmosphere will bend back to earth between you and that region. Bands below the MUF get through. Bands above it shoot off into space. It works this out from today's solar flux, the K index, the time of year, and exactly where the sun is over every part of the path.
+    </div>
+    <p>It's a <b>forecast</b>, like a weather report, not a measurement. It will be wrong sometimes, especially during storms. Use it to decide which band to try first, and let your ears have the final word. The model is the same one behind the Propagation Forge app on hamradiofornontechies.com.</p>
+  </div>
+</section>
+
+<section class="alt" id="pota">
+  <div class="wrap prose">
+    <h2>5. POTA spots</h2>
+    <p><b>Parks on the Air</b> is a program where hams set up portable stations in parks and other public lands. The person in the park is the <b>activator</b>, and everyone who contacts them is a <b>hunter</b>. This page lists activators on the air right now: their callsign, frequency, mode, and park number.</p>
+    <ul>
+      <li>Tap a band button at the top (80, 40, 20, 15, 10) to show only that band.</li>
+      <li>Tap the mode button on the right to switch between all modes, SSB (voice), CW (Morse code), and data.</li>
+      <li>Swipe up or down, or tap the arrows on the right, to scroll through the list.</li>
+    </ul>
+    <p>Your choice of band and mode is remembered, even after the display restarts.</p>
+  </div>
+</section>
+
+<section id="dx">
+  <div class="wrap prose">
+    <h2>6. DX cluster</h2>
+    <p><b>DX</b> means a distant station. A <b>DX cluster</b> is a network where hams around the world post the stations they're hearing as it happens. This page shows the newest posts: the station heard, the frequency, the person who heard them, and the time.</p>
+    <p>The display connects using your callsign, as the cluster requires, but it only reads. It never posts anything. To go easy on the volunteers who run these servers, it connects only while you're on this page, plus ten minutes after you leave. Unless you're using a watch list (see Alerts), the first few seconds on this page show "Connecting to DX cluster..." before spots start arriving.</p>
+  </div>
+</section>
+
+<section class="alt" id="vhf">
+  <div class="wrap prose">
+    <h2>7. VHF conditions</h2>
+    <p>Most of the time, 6 and 2 meters only reach about as far as you can see, plus a bit. Two things can change that, and this page watches for both.</p>
+    <div class="term"><b class="name">Aurora</b>
+      During geomagnetic storms, the northern lights can reflect VHF signals over long distances. The signals sound buzzy and distorted, but contacts are possible. The display shows the aurora level and how far south the aurora reaches.
+    </div>
+    <div class="term"><b class="name">E-skip (sporadic E)</b>
+      Patches of charged-up air that form without warning in a lower layer of the atmosphere, bouncing 6-meter and sometimes 2-meter signals 500 to 1,500 miles. Most common from May through August, with a smaller season around December.
+    </div>
+  </div>
+</section>
+
+<section id="sunmoon">
+  <div class="wrap prose">
+    <h2>8. Sun and moon</h2>
+    <p>Sunrise, sunset, and civil twilight for your location, plus where the sun is in your sky right now (its direction and height). Your best gray line windows are around sunrise and sunset.</p>
+    <p>The moon side shows moonrise, moonset, its phase, and where it is. This matters for <b>moonbounce</b> (EME), where hams bounce signals off the moon. Even if you never try that, it's handy to know when the moon is up.</p>
+  </div>
+</section>
+
+<section class="alt" id="weather">
+  <div class="wrap prose">
+    <h2>9. Weather</h2>
+    <p>Current conditions for your grid square (temperature, feels-like, humidity, wind, and air pressure) and a four-day forecast. Pick °F or °C in settings. Weather data comes from Open-Meteo, a free weather service.</p>
+  </div>
+</section>
+
+<section id="sats">
+  <div class="wrap prose">
+    <h2>10. Satellites</h2>
+    <p>Hams have their own satellites, and you can talk through some of them with a handheld radio and a small antenna. This page tracks five:</p>
+    <ul>
+      <li><b>ISS</b>: the International Space Station, which carries ham radio gear.</li>
+      <li><b>SO-50</b>: an FM repeater in space. One of the easiest satellites to start with.</li>
+      <li><b>RS-44</b> and <b>AO-7</b>: these need SSB or CW (Morse code) gear.</li>
+      <li><b>IO-117</b>: a digital satellite.</li>
+    </ul>
+    <p>The top of the page shows where the ISS is right now and whether it's above your horizon. Below that is each satellite's next pass over you: when it rises, how high it gets in the sky, and which direction to point. A pass that gets high (40 degrees or more) is much easier to work than one that skims the horizon.</p>
+  </div>
+</section>
+
+<section class="alt" id="alerts">
+  <div class="wrap prose">
+    <h2>Alerts</h2>
+    <p>Your display can tell you when something worth getting on the air for happens, so you don't have to keep checking it. You choose which alerts you want on the settings page:</p>
+    <ul>
+      <li><b>A callsign or country you're watching gets spotted</b> on the DX cluster or POTA. Type entries like <b>VP8, 3Y0J, K1ABC</b>, separated by commas. A short entry matches every callsign that starts with it, so <b>VP8</b> catches every VP8 station.</li>
+      <li><b>10 meters opens up</b>: the band forecast changes from Poor to Fair or Good.</li>
+      <li><b>A geomagnetic storm starts</b>: the K index reaches 5 or higher.</li>
+      <li><b>A radio blackout</b>: NOAA reports a strong solar flare (R2 or higher).</li>
+      <li><b>A satellite pass starts in five minutes</b>, if it will get at least 20 degrees high.</li>
+    </ul>
+    <p>When an alert comes in, a colored banner appears across the top of the screen for 20 seconds (tap it to close it sooner), the light on the back blinks, and the screen brightens if it was dimmed. The same station won't trigger another alert for 30 minutes.</p>
+    <div class="term"><b class="name">Adding sound (optional)</b>
+      The display can play a different chime for each kind of alert, but it needs a small speaker. Plug an 8 ohm speaker with a <b>1.25 mm</b> 2-pin plug into the connector marked <b>SPEAK</b> on the back. Search for "8 ohm speaker JST 1.25mm." They cost a few dollars, and there's no soldering. Chimes stay quiet overnight (10 PM to 7 AM unless you change it), while the banner and light still work.
+    </div>
+    <p>Note: when your watch list has entries, the display stays connected to the DX cluster around the clock and checks POTA every five minutes, because it can't catch a spot otherwise.</p>
+  </div>
+</section>
+
+<section id="settings">
+  <div class="wrap prose">
+    <h2>Settings</h2>
+    <p><b>To open settings:</b> hold your finger still on the screen for about two seconds. A square code appears. Point your phone's camera at it and tap the link. Your phone needs to be on the same Wi-Fi as the display, and the display shows the network name so you can check. Tap the display to close the code.</p>
+    <p>On the settings page you can change:</p>
+    <ul>
+      <li>Your callsign, grid square, time zone, and the name shown above your local clock.</li>
+      <li>Weather units (°F, mph, inches or °C, km/h, hPa).</li>
+      <li><b>Display colors:</b> Classic blue, Gold and crimson, or <b>Night red</b>. Night red keeps your eyes adjusted to the dark during late-night operating.</li>
+      <li><b>Auto-dim:</b> the screen dims itself when the room goes dark. Turn it on, then teach it your room: tap <b>Lights are ON now</b> with the lights on, turn the lights off, wait five seconds, and tap <b>Lights are OFF now</b>. Touching the screen brightens it for 30 seconds.</li>
+      <li>Your alerts, chime volume, and quiet hours.</li>
+      <li>Whether updates install automatically.</li>
+    </ul>
+    <p>Lower on the page, a <b>Data status</b> box shows whether each information source is working. If a page ever looks empty, check there first.</p>
+    <div class="term"><b class="name">The BOOT button on the back</b>
+      A quick press switches between color and screen-direction options, which helps if your colors look like a photo negative or the picture is upside down. Holding it for five seconds makes the display forget your Wi-Fi, so you can set it up on a new network.
+    </div>
+  </div>
+</section>
+
+<section class="alt" id="updates">
+  <div class="wrap prose">
+    <h2>Updates</h2>
+    <p>About once an hour, your display checks for a new version. When one is available, it downloads and installs it over your Wi-Fi by itself. You'll see "Installing update" with a progress bar for a minute or two, then it restarts. Your settings stay exactly as they were.</p>
+    <p>If a new version ever fails to start properly, the display switches back to the previous version on its own. To check for an update right away, open settings and tap <b>Check for updates</b>.</p>
+  </div>
+</section>
+
+<section id="privacy">
+  <div class="wrap prose">
+    <h2>Your privacy</h2>
+    <p>There's no account to create and nothing to sign up for. The display doesn't collect information about you or send it anywhere to be stored. Your settings live only on the display itself.</p>
+    <p>To get its information, it contacts these free services. Your callsign is included in those requests, the same way logging programs identify themselves:</p>
+    <ul>
+      <li><b>N0NBH (hamqsl.com)</b>: solar numbers and band conditions, used with permission.</li>
+      <li><b>NOAA Space Weather Prediction Center</b>: space weather scales and X-ray data.</li>
+      <li><b>Parks on the Air (pota.app)</b>: POTA spots.</li>
+      <li><b>DX cluster servers</b> (VE7CC, with NC7J as a backup): DX spots.</li>
+      <li><b>Open-Meteo</b>: weather.</li>
+      <li><b>CelesTrak</b>: satellite orbits.</li>
+      <li><b>GitHub</b>: update checks.</li>
+    </ul>
+    <p>The display is free and open source. Anyone can read exactly what it does on <a href="https://github.com/kcgtx/hr4nt-shack-display">GitHub</a>.</p>
+    <div class="back"><a class="btn" href="index.html">Install it on your display</a></div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    A free project from <a href="https://hamradiofornontechies.com">Ham Radio for Non-Techies</a> &middot;
+    <a href="index.html">Installer</a> &middot;
+    <a href="https://github.com/kcgtx/hr4nt-shack-display">Source code on GitHub</a> &middot; GPL-3.0
+  </div>
+</footer>
+
+</body>
+</html>
