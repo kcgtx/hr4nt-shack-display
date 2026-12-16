@@ -55,7 +55,7 @@
 #include "types.h"
 #include "prop.h"
 
-static const char* FW_VERSION = "2.0.2";
+static const char* FW_VERSION = "2.0.3";
 static const char* SETUP_AP   = "HR4NT-Display-Setup";
 static const char* MDNS_NAME  = "hamdisplay";
 
@@ -1141,7 +1141,14 @@ void fetchTask(void*) {
     if (due(nScale)) { nScale = millis() + (track(1, (lastHttpCode = -1, fetchScales())) ? jitter(15 * MIN) : jitter(5 * MIN)); }
     if (due(nXray))  { nXray  = millis() + (track(2, (lastHttpCode = -1, fetchXray())) ? jitter(10 * MIN) : jitter(5 * MIN)); }
     if (due(nWx))    { nWx    = millis() + (track(4, (lastHttpCode = -1, fetchWeather())) ? jitter(30 * MIN) : jitter(10 * MIN)); }
-    if (due(nTle))   { nTle   = millis() + (track(5, (lastHttpCode = -1, fetchTle())) ? jitter(720 * MIN) : jitter(30 * MIN)); tPass = 0; }
+    if (due(nTle)) {
+      // CelesTrak refuses (403/429) anyone asking more than about every 2 hours; wait it out
+      // rather than retrying, so a display never ends up on its blocked list
+      bool ok = track(5, (lastHttpCode = -1, fetchTle()));
+      bool refused = lastHttpCode == 403 || lastHttpCode == 429;
+      nTle = millis() + (ok ? jitter(720 * MIN) : refused ? jitter(130 * MIN) : jitter(30 * MIN));
+      tPass = 0;
+    }
     // POTA: every 2 minutes while the POTA page is on screen, every 15 minutes otherwise
     bool potaOpen = (page == P_POTA);
     if (potaOpen && lastPotaOk && millis() - lastPotaOk > 2 * MIN && !due(nPota) && nPota - millis() > 2 * MIN) nPota = millis();
