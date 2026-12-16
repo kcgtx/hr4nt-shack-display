@@ -1,5 +1,5 @@
 /*
-  HR4NT Shack Display  v1.4.3
+  HR4NT Shack Display  v1.5.0
   Board: ESP32-2432S028R "Cheap Yellow Display" (CYD), 2.8" 320x240, resistive touch
 
   Pages (tap the screen = next page, swipe left/right = next/previous):
@@ -53,7 +53,7 @@
 #include "logo_jpg.h"
 #include "rootcas.h"
 
-static const char* FW_VERSION = "1.4.3";
+static const char* FW_VERSION = "1.5.0";
 static const char* SETUP_AP   = "HR4NT-Display-Setup";
 static const char* MDNS_NAME  = "hamdisplay";
 
@@ -772,8 +772,20 @@ void addDxSpot(const String& raw) {
   bump(P_DX);
 }
 
+// the cluster connection is only kept while someone is using the DX page,
+// plus 10 minutes after they leave it, to go easy on the volunteer-run servers
+uint32_t dxLastViewMs = 0;
+bool dxViewedOnce = false;
 void serviceCluster() {
   if (WiFi.status() != WL_CONNECTED) return;
+  if (page == P_DX) { dxLastViewMs = millis(); dxViewedOnce = true; }
+  bool wanted = dxViewedOnce && millis() - dxLastViewMs < 10UL * 60UL * 1000UL;
+  if (!wanted) {
+    if (dxClient.connected()) dxClient.stop();
+    if (dxc.connected) { lock(); dxc.connected = false; unlock(); bump(P_DX); }
+    dxLastTry = 0;
+    return;
+  }
   if (!dxClient.connected()) {
     if (dxc.connected) { lock(); dxc.connected = false; unlock(); bump(P_DX); }
     if (millis() - dxLastTry < 60000 && dxLastTry != 0) return;
@@ -913,10 +925,15 @@ void serviceUpdates(uint32_t now) {
   if (isNewer(latest, FW_VERSION) && (wantInstall || autoUpdate)) installUpdate();
 }
 
+// a wait of "ms" plus up to 20% more, chosen at random, so displays spread their requests out
+uint32_t jitter(uint32_t ms) { return ms + esp_random() % (ms / 5 + 1); }
+
 void fetchTask(void*) {
-  uint32_t tHam = 0, tScale = 0, tXray = 0, tPota = 0, tWx = 0, tTle = 0, tPass = 0, tIss = 0, tAstro = 0, tWifi = 0;
-  bool first = true;
   const uint32_t MIN = 60000UL;
+  // next time each feed is due; 0 = fetch now
+  uint32_t nHam = 0, nScale = 0, nXray = 0, nPota = 0, nWx = 0, nTle = 0, tPass = 0, tIss = 0, tAstro = 0, tWifi = 0;
+  uint32_t lastPotaOk = 0;
+  auto due = [](uint32_t next) { return next == 0 || (int32_t)(millis() - next) >= 0; };
   for (;;) {
     uint32_t now = millis();
     if (WiFi.status() != WL_CONNECTED) {
@@ -924,19 +941,26 @@ void fetchTask(void*) {
       vTaskDelay(pdMS_TO_TICKS(500));
       continue;
     }
-    // each fetch: on success wait the full interval, on failure retry sooner
-    if (first || now - tHam > 15 * MIN)  { bool ok = fetchHamqsl(); lastHamqslOk = ok; tHam = ok ? now : now - 14 * MIN; bump(P_MAIN); }
-    if (first || now - tScale > 10 * MIN) { tScale = fetchScales() ? now : now - 9 * MIN; }
-    if (first || now - tXray > 10 * MIN)  { tXray = fetchXray() ? now : now - 9 * MIN; }
-    if (first || now - tPota > 2 * MIN)   { tPota = fetchPota() ? now : now - MIN; }
-    if (first || now - tWx > 15 * MIN)    { tWx = fetchWeather() ? now : now - 14 * MIN; }
-    if (first || now - tTle > 720 * MIN)  { tTle = fetchTle() ? now : now - 705 * MIN; tPass = 0; }
+    // on success wait the full interval; on failure try again sooner
+    // N0NBH's solar data changes every few hours, so once an hour is plenty
+    if (due(nHam))   { bool ok = fetchHamqsl(); lastHamqslOk = ok; nHam = millis() + (ok ? jitter(60 * MIN) : jitter(10 * MIN)); bump(P_MAIN); }
+    if (due(nScale)) { nScale = millis() + (fetchScales() ? jitter(15 * MIN) : jitter(5 * MIN)); }
+    if (due(nXray))  { nXray  = millis() + (fetchXray()   ? jitter(10 * MIN) : jitter(5 * MIN)); }
+    if (due(nWx))    { nWx    = millis() + (fetchWeather() ? jitter(30 * MIN) : jitter(10 * MIN)); }
+    if (due(nTle))   { nTle   = millis() + (fetchTle()    ? jitter(720 * MIN) : jitter(30 * MIN)); tPass = 0; }
+    // POTA: every 2 minutes while the POTA page is on screen, every 15 minutes otherwise
+    bool potaOpen = (page == P_POTA);
+    if (potaOpen && lastPotaOk && millis() - lastPotaOk > 2 * MIN && !due(nPota) && nPota - millis() > 2 * MIN) nPota = millis();
+    if (due(nPota)) {
+      bool ok = fetchPota();
+      if (ok) lastPotaOk = millis();
+      nPota = millis() + (ok ? (potaOpen ? jitter(2 * MIN) : jitter(15 * MIN)) : jitter(2 * MIN));
+    }
     if (timeOk()) {
       if (tPass == 0 || now - tPass > 10 * MIN) { computePasses(); tPass = millis(); }
       if (now - tIss > 10000)                   { computeIss(); tIss = now; bump(P_SATS); }
       if (tAstro == 0 || now - tAstro > 10 * MIN) { computeAstro(); tAstro = millis(); }
     }
-    first = false;
     serviceCluster();
     serviceUpdates(millis());
     vTaskDelay(pdMS_TO_TICKS(50));
@@ -1368,7 +1392,7 @@ void drawDx() {
     lcd.drawString(note, cols[4], y + 1);
     setFont(&fonts::Font0, C_DIM, bg, D_TL);
   }
-  footer(d.connected ? String("Live from ") + d.host + " as " + CALLSIGN : String("Cluster offline - retrying every minute"),
+  footer(d.connected ? String("Live from ") + d.host + " as " + CALLSIGN : String("Connecting to DX cluster... (retries every minute)"),
          d.connected ? C_DIM : C_ORANGE);
 }
 

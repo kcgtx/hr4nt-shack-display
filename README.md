@@ -67,6 +67,21 @@ Board: **ESP32 Dev Module**. Partition scheme: **Minimal SPIFFS (1.9MB APP with 
 arduino-cli compile --fqbn esp32:esp32:esp32:PartitionScheme=min_spiffs firmware/HamDisplay
 ```
 
+## Going easy on the data services
+
+Every source this display uses is free, and several are run by volunteers. To keep them that way when thousands of displays are running:
+
+| Source | How often |
+|---|---|
+| N0NBH solar data | once an hour |
+| NOAA space weather | every 10 to 15 minutes |
+| POTA spots | every 2 minutes while the POTA page is open, otherwise every 15 minutes |
+| DX cluster | connected only while the DX page is in use, and for 10 minutes after |
+| Open-Meteo weather | every 30 minutes |
+| CelesTrak orbits | every 12 hours |
+
+Each display adds a random delay to each of these, so displays never all ask at the same moment.
+
 ## Data sources
 
 HamQSL (N0NBH) solar and band data, NOAA Space Weather Prediction Center, POTA API, DX cluster telnet nodes, CelesTrak orbital elements, and Open-Meteo. Each service's own terms apply.
