@@ -1,5 +1,5 @@
 /*
-  HR4NT Shack Display  v1.6.0
+  HR4NT Shack Display  v1.6.1
   Board: ESP32-2432S028R "Cheap Yellow Display" (CYD), 2.8" 320x240, resistive touch
 
   Pages (tap the screen = next page, swipe left/right = next/previous):
@@ -53,7 +53,7 @@
 #include "logo_jpg.h"
 #include "rootcas.h"
 
-static const char* FW_VERSION = "1.6.0";
+static const char* FW_VERSION = "1.6.1";
 static const char* SETUP_AP   = "HR4NT-Display-Setup";
 static const char* MDNS_NAME  = "hamdisplay";
 
@@ -195,6 +195,15 @@ LGFX hw;                    // the physical screen
 LGFX_Sprite lcd(&hw);       // full-screen canvas: every page is drawn here, then sent in one go
 bool canvasOk = false;
 bool canvasDirty = false;   // something was drawn since the last send
+int dirtyX0 = 320, dirtyY0 = 240, dirtyX1 = 0, dirtyY1 = 0;   // area that changed
+// mark part of the screen as changed; with no arguments, the whole screen
+void markDirty(int x = 0, int y = 0, int w = 320, int h = 240) {
+  canvasDirty = true;
+  if (x < dirtyX0) dirtyX0 = x;
+  if (y < dirtyY0) dirtyY0 = y;
+  if (x + w > dirtyX1) dirtyX1 = x + w;
+  if (y + h > dirtyY1) dirtyY1 = y + h;
+}
 int  slideDir = 0;          // +1 new page slides in from the right, -1 from the left
 Preferences prefs;
 SemaphoreHandle_t dataLock;
@@ -1026,14 +1035,14 @@ void drawHeaderClock() {
     time_t now = time(nullptr); struct tm u; gmtime_r(&now, &u);
     strftime(buf, sizeof(buf), "%H:%MZ", &u);
   }
-  canvasDirty = true;
+  markDirty(176, 2, 54, 18);
   lcd.fillRect(176, 2, 54, 18, C_HEADER);
   setFont(&fonts::Font2, C_WHITE, C_HEADER, D_MR);
   lcd.drawString(buf, 228, 11);
 }
 
 void drawHeader() {
-  canvasDirty = true;
+  markDirty();
   lcd.fillRect(0, 0, 320, 22, C_HEADER);
   setFont(&fonts::Font2, C_WHITE, C_HEADER, D_ML);
   lcd.drawString(String(CALLSIGN) + "  " + PAGE_TITLES[page], 6, 11);
@@ -1050,21 +1059,28 @@ void drawHeader() {
 }
 
 // ---------- sending the canvas to the screen ----------
+// send what changed on the canvas to the screen (only the changed area, to keep it smooth)
 void present() {
+  bool full = dirtyX0 == 320 || slideDir || (dirtyX1 - dirtyX0) * (dirtyY1 - dirtyY0) > 320 * 120;
+  int x0 = dirtyX0, y0 = dirtyY0, x1 = dirtyX1, y1 = dirtyY1;
   canvasDirty = false;
+  dirtyX0 = 320; dirtyY0 = 240; dirtyX1 = 0; dirtyY1 = 0;
   if (!canvasOk) return;
   if (slideDir) {
     static const int16_t STEPS[] = {232, 164, 110, 68, 36, 14, 3};
     for (int16_t off : STEPS) { lcd.pushSprite(slideDir * off, 0); delay(4); }
     slideDir = 0;
   }
+  if (full) { lcd.pushSprite(0, 0); return; }
+  hw.setClipRect(x0, y0, x1 - x0, y1 - y0);
   lcd.pushSprite(0, 0);
+  hw.clearClipRect();
 }
 
-void clearBody() { lcd.fillRect(0, 22, 320, 218, C_BG); canvasDirty = true; }
+void clearBody() { lcd.fillRect(0, 22, 320, 218, C_BG); markDirty(); }
 
 void footer(const String& txt, uint16_t col = C_DIM) {
-  canvasDirty = true;
+  markDirty();
   lcd.fillRect(0, 229, 320, 11, C_BG);
   setFont(&fonts::Font0, col, C_BG, D_TL);
   lcd.drawString(txt, 6, 230);
@@ -1082,7 +1098,7 @@ void drawClocks() {
   }
   const char* vals[2] = {u, l};
   const uint16_t cols[2] = {C_CYAN, C_WHITE};
-  canvasDirty = true;
+  markDirty(10, 37, 300, 28);
   for (int i = 0; i < 2; i++) {
     int x = i == 0 ? 10 : 170;
     lcd.fillRect(x, 37, 140, 28, C_BG);
@@ -1668,7 +1684,7 @@ void drawSats() {
 }
 
 void drawPage() {
-  canvasDirty = true;
+  markDirty();
   switch (page) {
     case P_MAIN:    drawMain(); break;
     case P_SPACE:   drawSpace(); break;
@@ -1959,19 +1975,25 @@ void checkTouch() {
   static uint32_t t0 = 0;
   int32_t x, y;
   bool touched = hw.getTouch(&x, &y);
+  static bool consumed = false;         // this press already did its job (opened settings)
   if (touched) {
     upCount = 0;
-    if (!down) { down = true; x0 = x; y0 = y; t0 = millis(); }
+    if (!down) { down = true; consumed = false; x0 = x; y0 = y; t0 = millis(); }
     xLast = x; yLast = y;
     lastTouchMs = millis();
+    // holding still for 1.5 s opens settings right away, without waiting for the finger to lift
+    if (!consumed && !settingsShown && millis() - t0 > 1500 && abs(x - x0) < 25 && abs(y - y0) < 25) {
+      consumed = true;
+      drawSettingsScreen(false);
+    }
   } else if (down) {
     if (++upCount < 3) return;          // debounce release
     down = false;
+    if (consumed) return;
     uint32_t held = millis() - t0;
     if (held < 30) return;              // ignore noise
     int dx = xLast - x0, dy = yLast - y0;
     if (settingsShown) { settingsShown = false; fullRedraw(); return; }
-    if (held > 1500 && abs(dx) < 25 && abs(dy) < 25) { drawSettingsScreen(false); return; }
     bool swipeH = abs(dx) > 50 && abs(dx) >= abs(dy);
     bool swipeV = abs(dy) > 40 && abs(dy) > abs(dx);
     if (page == P_POTA && !swipeH && potaTouch(x0, y0, dy, swipeV)) return;
