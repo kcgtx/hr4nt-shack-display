@@ -1,6 +1,6 @@
 # HR4NT Shack Display
 
-A touchscreen ham radio shack display for the ESP32-2432S028R "Cheap Yellow Display," a board that costs about $15. A project of [Ham Radio for Non-Techies](https://hamradiofornontechies.com).
+A touchscreen ham radio shack display for the ESP32-2432S028R "Cheap Yellow Display," a board that costs about $21. A project of [Ham Radio for Non-Techies](https://hamradiofornontechies.com).
 
 **Install it from your browser:** https://kcgtx.github.io/hr4nt-shack-display/ (Chrome or Edge on a computer, display plugged in by USB).
 
