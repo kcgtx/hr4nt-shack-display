@@ -47,7 +47,7 @@ BOOT button: a short press cycles screen invert and rotation. Hold it for 5 seco
 - Micro USB cable
 - No SD card needed
 
-Most boards use the ILI9341 screen driver. If yours shows only a white screen, it uses the ST7789. Set `SCREEN_TYPE` to 2 in `HamDisplay.ino` and rebuild.
+Boards come with either an ILI9341 or an ST7789 screen chip. The firmware reads the chip's ID at startup and sets itself up for whichever one it finds (the settings page shows which). If the colors look inverted or the picture is upside down, a short press of the BOOT button cycles through the color and rotation options, and the choice is saved.
 
 ## Building from source
 

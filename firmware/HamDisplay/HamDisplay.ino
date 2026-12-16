@@ -1,5 +1,5 @@
 /*
-  HR4NT Shack Display  v1.7.0
+  HR4NT Shack Display  v1.8.0
   Board: ESP32-2432S028R "Cheap Yellow Display" (CYD), 2.8" 320x240, resistive touch
 
   Pages (tap the screen = next page, swipe left/right = next/previous):
@@ -22,13 +22,13 @@
         Open-Meteo, CelesTrak.
 
   Arduino IDE settings:
-    Board: "ESP32 Dev Module", Partition Scheme: "Huge APP (3MB No OTA/1MB SPIFFS)"
+    Board: "ESP32 Dev Module", Partition Scheme: "Minimal SPIFFS (1.9MB APP with OTA/190KB SPIFFS)"
   Libraries: LovyanGFX, WiFiManager (tzapu), ArduinoJson 7, Sgp4 (Hopperpop)
 */
 
 // ---------------------------------------------------------------
-// SCREEN TYPE: 1 = ILI9341 (this board), 2 = ST7789
-#define SCREEN_TYPE 1
+// SCREEN TYPE: 0 = detect it at startup (normal), 1 = always ILI9341, 2 = always ST7789
+#define SCREEN_TYPE 0
 // ---------------------------------------------------------------
 
 #include <Arduino.h>
@@ -53,7 +53,7 @@
 #include "logo_jpg.h"
 #include "rootcas.h"
 
-static const char* FW_VERSION = "1.7.0";
+static const char* FW_VERSION = "1.8.0";
 static const char* SETUP_AP   = "HR4NT-Display-Setup";
 static const char* MDNS_NAME  = "hamdisplay";
 
@@ -114,16 +114,42 @@ static const char* PAGE_TITLES[NUM_PAGES] = {
 };
 
 // ---------------- display driver ----------------
+// The ESP32-2432S028R is sold with one of two screen chips. Both sit on the same pins;
+// the ST7789 version is mounted the other way up, so it is turned 180 degrees here and its
+// touch layer with it. The chip is identified at startup from its ID (see detectScreen).
 class LGFX : public lgfx::LGFX_Device {
-#if SCREEN_TYPE == 2
-  lgfx::Panel_ST7789 _panel;
-#else
-  lgfx::Panel_ILI9341 _panel;
-#endif
+  lgfx::Panel_ILI9341 _ili;
+  lgfx::Panel_ST7789  _st;
   lgfx::Bus_SPI _bus;
   lgfx::Light_PWM _light;
   lgfx::Touch_XPT2046 _touch;
+
+  void setupPanel(lgfx::Panel_Device& p, int rotation) {
+    auto cfg = p.config();
+    cfg.pin_cs = 15;
+    cfg.pin_rst = -1;
+    cfg.pin_busy = -1;
+    cfg.panel_width = 240;
+    cfg.panel_height = 320;
+    cfg.offset_x = 0;
+    cfg.offset_y = 0;
+    cfg.offset_rotation = rotation;
+    cfg.dummy_read_pixel = 8;
+    cfg.dummy_read_bits = 1;
+    cfg.readable = true;
+    cfg.invert = false;
+    cfg.rgb_order = false;
+    cfg.dlen_16bit = false;
+    cfg.bus_shared = false;
+    p.config(cfg);
+    p.setBus(&_bus);
+    p.setLight(&_light);
+    p.setTouch(&_touch);
+  }
+
 public:
+  bool isST7789 = false;
+
   LGFX(void) {
     {
       auto cfg = _bus.config();
@@ -139,26 +165,6 @@ public:
       cfg.pin_miso = 12;
       cfg.pin_dc = 2;
       _bus.config(cfg);
-      _panel.setBus(&_bus);
-    }
-    {
-      auto cfg = _panel.config();
-      cfg.pin_cs = 15;
-      cfg.pin_rst = -1;
-      cfg.pin_busy = -1;
-      cfg.panel_width = 240;
-      cfg.panel_height = 320;
-      cfg.offset_x = 0;
-      cfg.offset_y = 0;
-      cfg.offset_rotation = 0;
-      cfg.dummy_read_pixel = 8;
-      cfg.dummy_read_bits = 1;
-      cfg.readable = true;
-      cfg.invert = false;
-      cfg.rgb_order = false;
-      cfg.dlen_16bit = false;
-      cfg.bus_shared = false;
-      _panel.config(cfg);
     }
     {
       auto cfg = _light.config();
@@ -167,7 +173,6 @@ public:
       cfg.freq = 44100;
       cfg.pwm_channel = 7;
       _light.config(cfg);
-      _panel.setLight(&_light);
     }
     {
       auto cfg = _touch.config();
@@ -185,9 +190,18 @@ public:
       cfg.pin_miso = 39;
       cfg.pin_cs = 33;
       _touch.config(cfg);
-      _panel.setTouch(&_touch);
     }
-    setPanel(&_panel);
+    setupPanel(_ili, 0);
+    setPanel(&_ili);
+  }
+
+  void useST7789() {
+    isST7789 = true;
+    setupPanel(_st, 2);
+    auto cfg = _touch.config();
+    cfg.offset_rotation = 2;
+    _touch.config(cfg);
+    setPanel(&_st);
   }
 };
 
@@ -434,6 +448,18 @@ void ledsOff() {
   pinMode(PIN_LED_R, OUTPUT); digitalWrite(PIN_LED_R, HIGH);   // active-low
   pinMode(PIN_LED_G, OUTPUT); digitalWrite(PIN_LED_G, HIGH);
   pinMode(PIN_LED_B, OUTPUT); digitalWrite(PIN_LED_B, HIGH);
+}
+
+// Ask the screen chip for its ID. ST7789 answers 0x85, ILI9341 answers 0x00.
+uint32_t screenId = 0;
+void detectScreen() {
+  hw.init();
+#if SCREEN_TYPE == 2
+  hw.useST7789(); hw.init();
+#elif SCREEN_TYPE == 0
+  screenId = hw.getPanel()->readCommand(0x04, 0, 4);
+  if ((screenId & 0xFF) == 0x85) { hw.useST7789(); hw.init(); }
+#endif
 }
 
 void applyScreenMode() {
@@ -1955,6 +1981,7 @@ void sendSettingsPage(const String& err, const String& call, const String& grid,
   h += "<footer>Firmware " + String(FW_VERSION) + " &middot; hamradiofornontechies.com<br>Memory free " +
        String(ESP.getFreeHeap() / 1024) + " KB, lowest " + String(ESP.getMinFreeHeap() / 1024) + " KB, largest block " +
        String(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) / 1024) + " KB" + (canvasOk ? "" : ", canvas FAILED") +
+       "<br>Screen chip " + (hw.isST7789 ? "ST7789" : "ILI9341") + " (ID " + String(screenId, HEX) + ")" +
        "</footer></main></body></html>";
   server.send(200, "text/html", h);
 }
@@ -2215,7 +2242,7 @@ void setup() {
     prefs.putString("lastwhy", "");
   }
 
-  hw.init();
+  detectScreen();
   applyScreenMode();
   hw.setBrightness(255);
   analogSetPinAttenuation(PIN_LDR, ADC_0db);   // most sensitive range; the sensor's swing is small
