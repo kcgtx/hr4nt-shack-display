@@ -55,7 +55,7 @@
 #include "types.h"
 #include "prop.h"
 
-static const char* FW_VERSION = "2.0.6";
+static const char* FW_VERSION = "2.0.7";
 static const char* SETUP_AP   = "HR4NT-Dashboard-Setup";
 static const char* MDNS_NAME  = "hamdisplay";
 
