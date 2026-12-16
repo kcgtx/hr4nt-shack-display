@@ -1,5 +1,5 @@
 /*
-  HR4NT Shack Display  v1.9.2
+  HR4NT Shack Display  v2.0.0
   Board: ESP32-2432S028R "Cheap Yellow Display" (CYD), 2.8" 320x240, resistive touch
 
   Pages (tap the screen = next page, swipe left/right = next/previous):
@@ -53,8 +53,9 @@
 #include "logo_jpg.h"
 #include "rootcas.h"
 #include "types.h"
+#include "prop.h"
 
-static const char* FW_VERSION = "1.9.2";
+static const char* FW_VERSION = "2.0.0";
 static const char* SETUP_AP   = "HR4NT-Display-Setup";
 static const char* MDNS_NAME  = "hamdisplay";
 
@@ -108,9 +109,9 @@ static const uint32_t IDLE_RETURN_MS = 3UL * 60UL * 1000UL;
 static const int PIN_BOOT = 0;
 static const int PIN_LED_R = 4, PIN_LED_G = 16, PIN_LED_B = 17;
 
-enum Page { P_MAIN, P_SPACE, P_MAP, P_POTA, P_DX, P_VHF, P_SUNMOON, P_WX, P_SATS, NUM_PAGES };
+enum Page { P_MAIN, P_SPACE, P_MAP, P_PROP, P_POTA, P_DX, P_VHF, P_SUNMOON, P_WX, P_SATS, NUM_PAGES };
 static const char* PAGE_TITLES[NUM_PAGES] = {
-  "HAM SHACK", "SPACE WEATHER", "GRAY LINE", "POTA SPOTS", "DX CLUSTER",
+  "HAM SHACK", "SPACE WEATHER", "GRAY LINE", "BAND PREDICTIONS", "POTA SPOTS", "DX CLUSTER",
   "VHF CONDITIONS", "SUN & MOON", "WEATHER", "SATELLITES"
 };
 
@@ -302,6 +303,24 @@ struct Sats {
   SatPass pass[NUM_SATS];
   bool issOk = false; float issLat = 0, issLon = 0, issAlt = 0, issAz = 0, issEl = 0;
 } sats;
+
+// band predictions from this station to seven regions (computed in the background task)
+static const int PR_REGIONS = 7, PR_BANDS = 8;
+struct PropRegion { const char* name; double lat, lon; };
+static const PropRegion PR_REG[PR_REGIONS] = {
+  {"Regional", 0, 0},              // about 600 km from you, filled in from your grid
+  {"N. America", 39.8, -98.6}, {"S. America", -23.5, -46.6}, {"Europe", 50.1, 8.7},
+  {"Africa", -26.2, 28.0}, {"Japan / Asia", 35.7, 139.7}, {"Australia", -33.9, 151.2}};
+static const char*  PR_BNAME[PR_BANDS] = {"80", "40", "30", "20", "17", "15", "12", "10"};
+static const double PR_BMHZ[PR_BANDS]  = {3.6, 7.1, 10.1, 14.1, 18.1, 21.2, 24.9, 28.4};
+struct Prop {
+  bool valid = false; time_t at = 0; int sfi = 0, kp = 0;
+  uint8_t rate[PR_REGIONS][PR_BANDS];
+  int8_t best[PR_REGIONS];          // highest open band now, -1 if none
+  time_t until[PR_REGIONS];         // when that band is predicted to close (0 = open 12 h or more)
+  int8_t nextBand[PR_REGIONS];      // if nothing is open: the first band to open in the next 12 h
+  time_t nextAt[PR_REGIONS];
+} propData;
 
 struct Astro {
   bool valid = false;
@@ -1035,6 +1054,46 @@ void serviceUpdates(uint32_t now) {
   if (isNewer(latest, FW_VERSION) && (wantInstall || autoUpdate)) installUpdate();
 }
 
+// work out band predictions from the latest solar flux and K index
+void computeProp() {
+  if (!timeOk()) return;
+  lock(); int sfi = solar.sfi.toInt(); int kp = solar.kIdx.toInt(); unlock();
+  if (sfi <= 0) return;
+  Prop p;
+  p.valid = true; p.at = time(nullptr); p.sfi = sfi; p.kp = kp;
+  double rla[PR_REGIONS], rlo[PR_REGIONS];
+  for (int r = 0; r < PR_REGIONS; r++) { rla[r] = PR_REG[r].lat; rlo[r] = PR_REG[r].lon; }
+  rla[0] = SITE_LAT + (SITE_LAT < 80 ? 5.4 : -5.4); rlo[0] = SITE_LON;     // ~600 km away
+  prop::Sun sun = prop::sunAt(p.at);
+  for (int r = 0; r < PR_REGIONS; r++) {
+    prop::PathResult pr = prop::pathMuf(SITE_LAT, SITE_LON, rla[r], rlo[r], sun, sfi, kp);
+    p.best[r] = -1;
+    for (int b = 0; b < PR_BANDS; b++) {
+      p.rate[r][b] = prop::rate(PR_BMHZ[b], pr);
+      if (p.rate[r][b] == 2) p.best[r] = b;
+    }
+    p.until[r] = 0; p.nextBand[r] = -1; p.nextAt[r] = 0;
+    if (p.best[r] < 0) {                      // nothing open: when does something open?
+      for (int k = 1; k <= 72 && p.nextBand[r] < 0; k++) {
+        time_t t = p.at + k * 600;
+        prop::PathResult f = prop::pathMuf(SITE_LAT, SITE_LON, rla[r], rlo[r], prop::sunAt(t), sfi, kp);
+        for (int b = PR_BANDS - 1; b >= 0; b--)
+          if (prop::rate(PR_BMHZ[b], f) == 2) { p.nextBand[r] = b; p.nextAt[r] = t; break; }
+      }
+    }
+    if (p.best[r] >= 0) {                     // step ahead 10 minutes at a time to find when it closes
+      for (int k = 1; k <= 72; k++) {
+        time_t t = p.at + k * 600;
+        prop::PathResult f = prop::pathMuf(SITE_LAT, SITE_LON, rla[r], rlo[r], prop::sunAt(t), sfi, kp);
+        if (prop::rate(PR_BMHZ[p.best[r]], f) < 2) { p.until[r] = t; break; }
+      }
+    }
+    vTaskDelay(1);
+  }
+  lock(); propData = p; unlock();
+  bump(P_PROP);
+}
+
 // run one download and note how it went, for the Data status box on the settings page
 bool track(int i, bool ok) {
   time_t now = time(nullptr);
@@ -1092,6 +1151,8 @@ void fetchTask(void*) {
       if (tPass == 0 || now - tPass > 10 * MIN) { computePasses(); tPass = millis(); }
       if (now - tIss > 10000)                   { computeIss(); tIss = now; bump(P_SATS); }
       if (tAstro == 0 || now - tAstro > 10 * MIN) { computeAstro(); tAstro = millis(); }
+      static uint32_t tProp = 0;
+      if (lastHamqslOk && (tProp == 0 || now - tProp > 5 * MIN)) { computeProp(); tProp = millis(); }
     }
     serviceCluster();
     serviceUpdates(millis());
@@ -1137,7 +1198,7 @@ void drawHeader() {
   lcd.drawString(String(CALLSIGN) + "  " + PAGE_TITLES[page], 6, 11);
   // page dots
   for (int i = 0; i < NUM_PAGES; i++) {
-    int x = 242 + i * 9;
+    int x = 241 + i * 8;
     if (i == page) lcd.fillCircle(x, 11, 3, C_WHITE);
     else lcd.drawCircle(x, 11, 2, C_DOT);
   }
@@ -1802,12 +1863,53 @@ void drawSats() {
                  : String("Waiting for CelesTrak orbit data..."));
 }
 
+// ---------- band predictions ----------
+void drawProp() {
+  lock(); Prop p = propData; unlock();
+  if (!p.valid) {
+    setFont(&fonts::Font2, C_GREY, C_BG, D_MC);
+    lcd.drawString("Waiting for solar data...", 160, 120);
+    footer("Predicted from solar flux, K index and the sun's position");
+    return;
+  }
+  const int X0 = 116, CW = 25, Y0 = 46, RH = 25;
+  setFont(&fonts::Font0, C_GREY, C_BG, D_MC);
+  lcd.drawString("FROM YOU TO", 58, 34);
+  for (int b = 0; b < PR_BANDS; b++) lcd.drawString(String(PR_BNAME[b]) + "m", X0 + b * CW + CW / 2, 34);
+  for (int r = 0; r < PR_REGIONS; r++) {
+    int y = Y0 + r * RH;
+    lcd.fillRoundRect(2, y, 112, RH - 2, 4, C_PANEL);
+    setFont(&fonts::Font2, C_WHITE, C_PANEL, D_TL);
+    lcd.drawString(PR_REG[r].name, 7, y + 1);
+    auto shortTime = [](time_t when) {
+      struct tm t; localtime_r(&when, &t);
+      char hm[12]; strftime(hm, sizeof(hm), "%I:%M%p", &t);
+      String h = hm[0] == '0' ? String(hm + 1) : String(hm);
+      h.toLowerCase();
+      return h.substring(0, h.length() - 1);                         // "3:40p"
+    };
+    String sub;
+    if (p.best[r] < 0) sub = p.nextBand[r] < 0 ? String("closed for now")
+                                               : String(PR_BNAME[p.nextBand[r]]) + "m opens " + shortTime(p.nextAt[r]);
+    else if (!p.until[r]) sub = String(PR_BNAME[p.best[r]]) + "m open 12h+";
+    else sub = String(PR_BNAME[p.best[r]]) + "m until " + shortTime(p.until[r]);
+    setFont(&fonts::Font0, p.best[r] < 0 ? C_GREY : C_CYAN, C_PANEL, D_TL);
+    lcd.drawString(sub, 7, y + 14);
+    for (int b = 0; b < PR_BANDS; b++) {
+      uint16_t c = p.rate[r][b] == 2 ? C_GREEN : (p.rate[r][b] == 1 ? C_YELLOW : C_PANEL);
+      lcd.fillRoundRect(X0 + b * CW + 1, y, CW - 2, RH - 2, 3, c);
+    }
+  }
+  footer("PREDICTED  SFI " + String(p.sfi) + " K" + String(p.kp) + "   green open, yellow fringe");
+}
+
 void drawPage() {
   markDirty();
   switch (page) {
     case P_MAIN:    drawMain(); break;
     case P_SPACE:   drawSpace(); break;
     case P_MAP:     drawMap(); break;
+    case P_PROP:    drawProp(); break;
     case P_POTA:    drawPota(); break;
     case P_DX:      drawDx(); break;
     case P_VHF:     drawVhf(); break;

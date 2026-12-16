@@ -27,17 +27,18 @@ Also attach `HR4NT-ShackDisplay-<version>-full.bin` for first-time installs. `sc
 
 ## What it shows
 
-Nine touch pages. Tap or swipe left for the next page, swipe right for the previous one. After 3 minutes idle the display returns to page 1.
+Ten touch pages. Tap or swipe left for the next page, swipe right for the previous one. After 3 minutes idle the display returns to page 1.
 
 1. **Main:** UTC and local clocks, SFI, sunspot number, A and K index, X-ray class, and HF band conditions
 2. **Space weather:** NOAA R/S/G scales, Bz, and a 6-hour X-ray graph
 3. **Gray line map:** day/night terminator with your station marked
-4. **POTA spots:** filter by band (80/40/20/15/10 m) and mode (SSB/CW/DATA), and scroll the list
-5. **DX cluster:** live spots over telnet
-6. **VHF conditions**
-7. **Sun and moon:** rise, set, and position
-8. **Weather:** from Open-Meteo
-9. **Satellites:** next passes for ISS, SO-50, RS-44, AO-7, and IO-117
+4. **Band predictions:** which bands should be open from you to seven regions now, and when that changes. A model driven by solar flux, the K index and the sun's position (the Propagation Forge model from hamradiofornontechies.com), labeled as predicted.
+5. **POTA spots:** filter by band (80/40/20/15/10 m) and mode (SSB/CW/DATA), and scroll the list
+6. **DX cluster:** live spots over telnet
+7. **VHF conditions**
+8. **Sun and moon:** rise, set, and position
+9. **Weather:** from Open-Meteo
+10. **Satellites:** next passes for ISS, SO-50, RS-44, AO-7, and IO-117
 
 BOOT button: a short press cycles screen invert and rotation. Hold it for 5 seconds to clear the saved Wi-Fi.
 
