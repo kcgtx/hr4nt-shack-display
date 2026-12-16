@@ -66,3 +66,8 @@
   .buy { text-align:center; margin-top:30px; }
   .buy-note { color:var(--muted); font-size:15px; margin:12px 0; }
   .disclosure { color:var(--muted); font-size:13px; margin-top:10px; }
+
+/* screenshots of the display */
+.shot { display:block; width:100%; aspect-ratio:4/3; border-radius:10px; background:#111; border:6px solid #1b2533; box-sizing:border-box; margin:0 0 16px; }
+.shot.soon { display:flex; align-items:center; justify-content:center; color:#9aa7b8; font-weight:700; font-size:15px; text-align:center; padding:12px; }
+.prose .shot { max-width:480px; margin:4px auto 22px; }
